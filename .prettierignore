@@ -1,0 +1,7 @@
+node_modules/
+coverage/
+dist/
+package-lock.json
+data/
+# Prose is reviewed by hand (math and tables in docs/); Prettier covers code, JSON and YAML.
+*.md

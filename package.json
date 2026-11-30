@@ -13,11 +13,19 @@
   "scripts": {
     "test": "node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "sdn:update": "node scripts/update-ofac-sdn.ts"
   },
   "devDependencies": {
+    "@eslint/js": "10.0.1",
     "@types/node": "22.20.5",
-    "typescript": "5.9.3"
+    "eslint": "10.16.0",
+    "eslint-config-prettier": "10.1.9",
+    "prettier": "3.10.1",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.74.0"
   },
   "license": "MIT"
 }

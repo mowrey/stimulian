@@ -67,6 +67,8 @@ export function buildRedeemScript(p: EscrowParams): Uint8Array {
     throw new Error("client, contractor and verifier keys must all differ");
   }
   if (p.refundLockTime <= 0n) throw new Error("refundLockTime must be positive");
+  // Indentation mirrors the OP_IF / OP_ELSE branches of the script.
+  // prettier-ignore
   return new ScriptBuilder()
     .addData(hex.from(p.specSha256)).addOp(OP.OP_DROP)
     .addOp(OP.OP_IF)

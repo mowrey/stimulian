@@ -27,6 +27,7 @@ const TYPES = new Set(["file_exists", "file_contains", "forbid_pattern", "comman
 
 export function validateSpec(raw: unknown): MilestoneSpec {
   const errs: string[] = [];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- walks untrusted JSON before it is typed
   const s = raw as Record<string, any>;
   if (!s || typeof s !== "object") throw new Error("spec must be a JSON object");
   if (s.schema !== SPEC_SCHEMA) errs.push(`schema must be "${SPEC_SCHEMA}"`);
