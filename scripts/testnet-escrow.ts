@@ -7,7 +7,12 @@
 //   npm run testnet -- escrow --name <n> --spec <milestone.json> --lock-in <seconds>
 //   npm run testnet -- fund --name <n> --amount <TKAS>
 //   npm run testnet -- release --name <n> --proof <proof.json> --trusted-key <base64>
+//   npm run testnet -- settle --name <n> --to-contractor <TKAS>
+//                                                  dispute settlement: client + contractor sign, no verifier
 //   npm run testnet -- refund --name <n>           waits for the lock time, then refunds
+//   npm run testnet -- refund --name <n> --submit-early-for-negative-test
+//                                                  TESTNET ONLY: submits the refund before the lock time
+//                                                  and expects the node to reject it (exits 1 if accepted)
 //
 // Options: --rpc <wss://...> to use a specific testnet-10 node instead of the
 // public resolver. Keys come from STIMULI_TESTNET_{CLIENT,CONTRACTOR,VERIFIER}_KEY
@@ -23,6 +28,8 @@ import {
   assertTestnetAddress,
   buildFundingTransaction,
   buildRefundTransaction,
+  assertEarlyRefundNegativeTest,
+  buildDisputeSettlement,
   buildReleaseTransaction,
   estimateSpendFee,
   finalizeRefund,
@@ -54,6 +61,8 @@ const { values, positionals } = parseArgs({
     proof: { type: "string" },
     "trusted-key": { type: "string" },
     rpc: { type: "string" },
+    "to-contractor": { type: "string" },
+    "submit-early-for-negative-test": { type: "boolean", default: false },
   },
 });
 
@@ -103,7 +112,9 @@ interface State {
   escrow: Escrow;
   fundingTxId?: string;
   releaseTxId?: string;
+  settleTxId?: string;
   refundTxId?: string;
+  earlyRefundRejection?: { at: string; virtualDaaScore: string; lockTime: string; txId: string; node: string; error: string };
 }
 
 const statePath = (name: string) => join(DIR, `escrow-${name.replace(/[^a-z0-9-]/gi, "_")}.json`);
@@ -303,6 +314,75 @@ async function main(): Promise<void> {
       await waitForUtxo(rpc, addr("contractor"), transactionId);
       console.error("contractor UTXO visible on the node");
       return;
+    }
+
+    if (cmd === "settle") {
+      const share = need("to-contractor", values["to-contractor"]);
+      if (!/^\d+(\.\d{1,8})?$/.test(share)) throw new Error("--to-contractor must be a TKAS amount, e.g. 2.5");
+      const [whole, frac = ""] = share.split(".");
+      const toContractorSompi = BigInt(whole) * SOMPI_PER_KAS + BigInt(frac.padEnd(8, "0"));
+      const utxo = await findEscrowUtxo(rpc, s);
+      const { tx, feeSompi } = buildDisputeSettlement(sdk, {
+        escrow: s.escrow,
+        params,
+        utxo,
+        contractorAddress: addr("contractor"),
+        clientAddress: addr("client"),
+        toContractorSompi,
+      });
+      // Both parties sign; the verifier is not involved (policy path 3 in src/kaspa/policy.ts).
+      finalizeRelease(tx, s.escrow, {
+        client: signEscrowInput(sdk, tx, params, "client", priv.client),
+        contractor: signEscrowInput(sdk, tx, params, "contractor", priv.contractor),
+      });
+      const { transactionId } = await rpc.submitTransaction({ transaction: tx, allowOrphan: false });
+      s.settleTxId = transactionId;
+      writeState(name, s);
+      const outputs = tx.outputs.map((o) => o.value.toString());
+      console.log(JSON.stringify({ step: "settle", txId: transactionId, outputsSompi: outputs, feeSompi: feeSompi.toString() }, null, 2));
+      await waitForUtxo(rpc, addr("contractor"), transactionId).catch(() => waitForUtxo(rpc, addr("client"), transactionId));
+      console.error("settlement UTXO visible on the node");
+      return;
+    }
+
+    if (cmd === "refund" && values["submit-early-for-negative-test"]) {
+      // Negative check: the node must refuse a refund whose lock time has not
+      // been reached. Testnet only, opt-in, and refused if the lock time has
+      // already passed (that would be a real refund).
+      const info = await rpc.getServerInfo();
+      const { virtualDaaScore } = await rpc.getBlockDagInfo();
+      assertEarlyRefundNegativeTest(info.networkId, params, virtualDaaScore);
+      const utxo = await findEscrowUtxo(rpc, s);
+      const probe: SpendRequest = {
+        escrow: s.escrow,
+        params,
+        utxo,
+        outputs: [{ address: addr("client"), amountSompi: utxo.amountSompi - SOMPI_PER_KAS / 100n }],
+      };
+      const fee = estimateSpendFee(sdk, probe, "refund");
+      const { tx } = buildRefundTransaction(sdk, { ...probe, outputs: [{ address: addr("client"), amountSompi: utxo.amountSompi - fee }] });
+      finalizeRefund(tx, s.escrow, signEscrowInput(sdk, tx, params, "client", priv.client));
+      console.error(`submitting refund early: lock time ${params.refundLockTime}, DAA now ${virtualDaaScore}; expecting a rejection`);
+      let accepted: string | undefined;
+      try {
+        accepted = (await rpc.submitTransaction({ transaction: tx, allowOrphan: false })).transactionId;
+      } catch (e) {
+        const error = e instanceof Error ? e.message : String(e);
+        s.earlyRefundRejection = {
+          at: new Date().toISOString(),
+          virtualDaaScore: virtualDaaScore.toString(),
+          lockTime: params.refundLockTime.toString(),
+          txId: tx.id,
+          node: rpc.url,
+          error,
+        };
+        writeState(name, s);
+        console.log(JSON.stringify({ step: "early-refund", rejected: true, ...s.earlyRefundRejection }, null, 2));
+        return;
+      }
+      s.refundTxId = accepted;
+      writeState(name, s);
+      throw new Error(`node ACCEPTED a refund before its lock time (tx ${accepted}); this is a bug, report it`);
     }
 
     if (cmd === "refund") {

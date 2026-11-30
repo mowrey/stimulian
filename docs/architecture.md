@@ -109,12 +109,17 @@ and sign all three transactions from fixed UTXO fixtures. The live testnet run
 in [testnet-runbook.md](testnet-runbook.md) passed on testnet-10 on 2026-11-30
 (kaspad 2.1.0): fund → co-signed release and fund → CLTV refund were both
 accepted by the node, which proves the multisig signature order, the declared
-sig-op count and the DAA-score refund path. Transaction IDs are in the runbook.
+sig-op count and the DAA-score refund path. A second run the same day settled a
+dispute (client + contractor, no verifier) and confirmed that a node rejects a
+refund submitted before its lock time (`transaction input #0 is not finalized`).
+Transaction IDs are in the runbook.
 
 Open items before any mainnet use:
-- Done 2026-11-30: fund → release and fund → refund on testnet-10
-  ([testnet-runbook.md](testnet-runbook.md)). Still open: a dispute settlement
-  (client + contractor) run, and a negative check that a node rejects an early refund.
+- Done 2026-11-30 on testnet-10 ([testnet-runbook.md](testnet-runbook.md)):
+  fund → release, fund → refund, fund → dispute settlement (client + contractor),
+  and a node rejecting an early refund. Not run live: the client + verifier
+  release under a dispute resolution, and a refund that passes finality but fails
+  the script's CLTV (the builder refuses to make one).
 - Independent outside review of the hand-rolled crypto and the SDK integration (ADR 0001).
 - Give the verifier a Schnorr (secp256k1) key; the Ed25519 proof key attests to it.
 - Legal review of the escrow flow (money transmission) with counsel.
@@ -126,8 +131,8 @@ Open items before any mainnet use:
 1. ✅ Milestone verifier: spec, criteria, signed proofs, GitHub workflows.
 2. ✅ Kaspa escrow script and address builder.
 3. ✅ Testnet transactions: fund, release, refund via the Kaspa WASM SDK. Builders,
-   SDK pin, offline tests and live testnet-10 run done (runbook); dispute
-   settlement still offline-only.
+   SDK pin, offline tests and live testnet-10 runs done (runbook), including
+   dispute settlement and the early-refund rejection.
 4. Client/contractor onboarding: milestone spec builder, B2B agreement and IP
    assignment templates, contractor verification.
 5. Bot bounties: automated audits and test verification as operational credits.

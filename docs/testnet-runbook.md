@@ -18,6 +18,8 @@ and `src/kaspa/sdk.ts`). This repository never computes a sighash or a signature
 | Connect to a public testnet-10 node, read DAA score and UTXOs, build an escrow for the live DAA score | Done (public resolver node, kaspad 2.1.0) |
 | Live fund → release on testnet-10 | **Done 2026-11-30**: accepted by kaspad 2.1.0 (see [Results](#results)) |
 | Live fund → refund (CLTV) on testnet-10 | **Done 2026-11-30**: accepted by kaspad 2.1.0 (see [Results](#results)) |
+| Live fund → dispute settlement (client + contractor, no verifier) on testnet-10 | **Done 2026-11-30**: accepted by kaspad 2.1.0 (see [Results](#results)) |
+| Live negative check: refund submitted before the lock time is rejected | **Done 2026-11-30**: rejected by kaspad 2.1.0, `input #0 is not finalized` (see [Results](#results)) |
 
 **Live run (2026-11-30):** test coins came from the testnet-10 faucet (a
 person in a browser, since the faucets sit behind a Cloudflare browser
@@ -33,10 +35,23 @@ This proves on a real node what the offline tests could not:
 - the refund path: `OP_CHECKLOCKTIMEVERIFY` with a DAA-score lock time, transaction
   lock time equal to the escrow's, input sequence 0, client signature alone.
 
-Not proven by this run (still open): that a node *rejects* a refund submitted
-before the lock time (the CLI waits instead of submitting early, so the optional
-negative check below was not run), and the dispute settlement path
-(client + contractor).
+A second run the same day added the two remaining live checks, again with no
+changes to the transaction builders (only the `settle` command, the
+`buildDisputeSettlement` helper and the opt-in negative-test flag were added):
+
+- the dispute settlement path: client + contractor signatures, verifier not
+  involved, split into two outputs (`OP_CHECKMULTISIG` key order client before
+  contractor);
+- a refund submitted *before* its lock time is refused by the node with
+  `transaction input #0 is not finalized`.
+
+What that rejection does and does not show: kaspad checks the transaction's own
+lock time against the virtual DAA score (finality) before it runs any script, so
+the rejection comes from that finality rule, not from `OP_CHECKLOCKTIMEVERIFY`
+in the redeem script. A refund whose transaction lock time is below the
+escrow's (finality passes, the script's CLTV should fail) has not been sent to a
+node: `buildRefundTransaction` refuses to build it, and that refusal is tested
+offline.
 
 ## Prerequisites
 
@@ -108,9 +123,35 @@ npm run testnet -- fund --name refund-demo --amount 5
 npm run testnet -- refund --name refund-demo
 ```
 
-Optional negative check: run `refund` against `release-demo` before its deadline
-and stop it while it waits; submitting earlier would be rejected by the node
-(lock time not reached), which is the point of the refund path.
+## 4. Fund → dispute settlement (client + contractor)
+
+```bash
+npm run testnet -- escrow --name dispute-demo --spec $SPEC --lock-in 86400
+npm run testnet -- fund --name dispute-demo --amount 5
+
+# The client and the contractor agree a split and both sign; no verifier, no
+# proof. --to-contractor is the contractor's share in TKAS; the client gets the
+# rest minus the fee (an output of zero is left out).
+npm run testnet -- settle --name dispute-demo --to-contractor 3
+```
+
+## 5. Negative check: early refund is rejected (testnet only)
+
+```bash
+npm run testnet -- escrow --name early-refund-demo --spec $SPEC --lock-in 86400
+npm run testnet -- fund --name early-refund-demo --amount 5
+
+# Opt-in, testnet only: builds and signs the client refund and submits it
+# BEFORE the lock time. Refused unless the node reports testnet-10/11, the escrow
+# is a testnet escrow, its lock time is a DAA score and has not been reached
+# (assertEarlyRefundNegativeTest). Exits 0 and stores the node's error in the
+# state file when the node rejects it; exits 1 if a node ever accepts it.
+npm run testnet -- refund --name early-refund-demo --submit-early-for-negative-test
+```
+
+The coins stay in the escrow until its lock time. To recover them afterwards,
+run the normal `npm run testnet -- refund --name early-refund-demo` (it waits
+for the lock time, then refunds to the client).
 
 Each command prints its transaction ID and stores it in
 `.stimuli-testnet/escrow-<name>.json`. Look transactions up on
@@ -122,6 +163,8 @@ Each command prints its transaction ID and stores it in
 | --- | --- | --- | --- | --- |
 | fund → release | [`8abebd298c97…`](https://explorer-tn10.kaspa.org/txs/8abebd298c9719d36f7eb92434c2ba7dd9a77522b95e3233e0eb3d19ab19fa66) | [`81a0f5a1f329…`](https://explorer-tn10.kaspa.org/txs/81a0f5a1f3297b6b457e1f77f997ba513621e46c268aa0182f5f54eafba79e64) | 2026-11-30 | 2.1.0 / 2.1.0 |
 | fund → refund | [`04ad136ee733…`](https://explorer-tn10.kaspa.org/txs/04ad136ee733d37291e083d18fd3c55f1ec753a057b1d76c87f410e7905d4ff9) | [`ad0ae48213e0…`](https://explorer-tn10.kaspa.org/txs/ad0ae48213e0f26e3d3544af6c7677c7d2388b0838b817ef4c9d32437dc24e09) | 2026-11-30 | 2.1.0 / 2.1.0 |
+| fund → dispute settlement | [`a27b6f83edfc…`](https://explorer-tn10.kaspa.org/txs/a27b6f83edfcf6b582f8343c0136bb6a796a101f8bff0c1a308c00b389ca4dee) | [`7416ae94c59f…`](https://explorer-tn10.kaspa.org/txs/7416ae94c59f282b873ba7f8137e12477b9cc076781ed7ac2f4216fe225c6f24) | 2026-11-30 | 2.1.0 / 2.1.0 |
+| fund → early refund (must fail) | [`0946e9323d4d…`](https://explorer-tn10.kaspa.org/txs/0946e9323d4da28e28d171405a7c886dd3f13ebca1b4d233933efc40938295cf) | rejected: `8bc1739bdc39…` not finalized | 2026-11-30 | 2.1.0 / 2.1.0 |
 
 Full transaction IDs (all `is_accepted: true` on
 [api-tn10.kaspa.org](https://api-tn10.kaspa.org/docs), checked 2026-11-30):
@@ -130,6 +173,18 @@ Full transaction IDs (all `is_accepted: true` on
 - release-demo release (4.995062 TKAS to the contractor, co-signed by the verifier after an OFAC-screened policy check): `81a0f5a1f3297b6b457e1f77f997ba513621e46c268aa0182f5f54eafba79e64`
 - refund-demo funding (5 TKAS to `kaspatest:pp9rd34s8dumqze4synft34v00pdluge73d63hgerhz478p0gy85gg9axz9kp`, lock time DAA 637116852, about 2 minutes): `04ad136ee733d37291e083d18fd3c55f1ec753a057b1d76c87f410e7905d4ff9`
 - refund-demo refund (4.995128 TKAS back to the client after DAA 637116852, client signature only): `ad0ae48213e0f26e3d3544af6c7677c7d2388b0838b817ef4c9d32437dc24e09`
+
+- dispute-demo funding (5 TKAS to `kaspatest:pq322hnlql45yhxt7tw96jpyk2ldqq3dccnpuvlua033krz995vgwglegn8sp`, lock time DAA 637984308): `a27b6f83edfcf6b582f8343c0136bb6a796a101f8bff0c1a308c00b389ca4dee`
+- dispute-demo settlement (3 TKAS to the contractor, 1.993652 TKAS back to the client, fee 0.006348 TKAS; client + contractor signatures, no verifier): `7416ae94c59f282b873ba7f8137e12477b9cc076781ed7ac2f4216fe225c6f24`
+- early-refund-demo funding (5 TKAS to `kaspatest:pp9k4jeq5kvznrjy65pkw2dfwn2pjznvy80m2jeczyx9f6jt2gl3uqjc84sz6`, lock time DAA 637984825, about 1 day): `0946e9323d4da28e28d171405a7c886dd3f13ebca1b4d233933efc40938295cf`
+- early-refund-demo refund submitted at DAA 637121246 (about 24 hours early), client signature only, **rejected** by kaspad 2.1.0 (`wss://vector-10.kaspa.green`), never entered the mempool:
+
+  ```
+  RPC Server (remote error) -> Rejected transaction 8bc1739bdc39b820eb00fcca7b150e2f9c5117b58e4c2e1070def00d6bc45456: transaction input #0 is not finalized
+  ```
+
+  The 5 TKAS stay locked in that escrow; refund them with the normal `refund`
+  command after DAA 637984825 (if ever needed; they are test coins).
 
 If a node rejects a spend, record the exact error here and open an issue; do
 not loosen a check to get a transaction through.
@@ -145,8 +200,10 @@ any mainnet use"):
 - **KIP-10 on mainnet**: whether introspection opcodes can let the script itself
   enforce payout address and amount. Until then payout correctness rests on the
   verifier policy (`src/kaspa/policy.ts`).
-- **Dispute settlement on testnet** (client + contractor release): built and
-  tested offline, not yet in the runbook's live steps.
+- **Client + verifier release under a written dispute resolution** (policy path
+  2): built and tested offline, not run live.
+- **Script-level CLTV rejection on its own** (transaction lock time below the
+  escrow's): not sent to a node, see the note under Status.
 - **Legal review** of the escrow flow with counsel ([compliance.md](compliance.md)).
 - **Independent outside review** of the hand-rolled crypto and of the SDK
   integration (`src/kaspa/sdk.ts`, `src/kaspa/transactions.ts`).

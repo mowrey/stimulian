@@ -29,7 +29,9 @@ import { buildEscrow, buildRedeemScript, refundSignatureScript, releaseSignature
 import { disassemble, hex, OP, ScriptBuilder } from "../src/kaspa/script.ts";
 import { loadKaspaSdk, SDK_PIN, sdkDir, sdkInstalled, verifySdkFiles, type KaspaSdk } from "../src/kaspa/sdk.ts";
 import {
+  assertEarlyRefundNegativeTest,
   assertTestnetAddress,
+  buildDisputeSettlement,
   buildFundingTransaction,
   buildRefundTransaction,
   buildReleaseTransaction,
@@ -374,6 +376,71 @@ test("release: client + contractor can settle a dispute without the verifier", {
   assert.equal(
     disassemble(hex.from(tx.inputs[0].signatureScript ?? "")),
     `${sigs.client} ${sigs.contractor} OP_1 ${p.escrow.redeemScript}`,
+  );
+});
+
+test("settlement: buildDisputeSettlement splits between contractor and client, fee from the client's share", { skip }, () => {
+  const k = sdk();
+  const p = parties(k);
+  const base = {
+    escrow: p.escrow,
+    params: p.params,
+    utxo: ESCROW_UTXO,
+    contractorAddress: p.contractorAddress,
+    clientAddress: p.clientAddress,
+  };
+  const { tx, feeSompi } = buildDisputeSettlement(k, { ...base, toContractorSompi: 6_000_000_000n });
+  assert.equal(tx.lockTime, 0n);
+  assert.deepEqual(transactionPayments(k, NET, tx), [
+    { address: p.contractorAddress, amountSompi: 6_000_000_000n },
+    { address: p.clientAddress, amountSompi: ESCROW_UTXO.amountSompi - 6_000_000_000n - feeSompi },
+  ]);
+  const sigs = {
+    client: signEscrowInput(k, tx, p.params, "client", p.client),
+    contractor: signEscrowInput(k, tx, p.params, "contractor", p.contractor),
+  };
+  finalizeRelease(tx, p.escrow, sigs);
+  assert.equal(
+    disassemble(hex.from(tx.inputs[0].signatureScript ?? "")),
+    `${sigs.client} ${sigs.contractor} OP_1 ${p.escrow.redeemScript}`,
+  );
+  const need = k.calculateTransactionFee("testnet-10", tx);
+  assert.ok(need !== undefined && feeSompi >= need, `paid ${feeSompi}, SDK needs ${need} for the signed settlement`);
+
+  // Everything back to the client: one output; nothing to the client: refused (no room for the fee).
+  const allBack = buildDisputeSettlement(k, { ...base, toContractorSompi: 0n });
+  assert.deepEqual(
+    transactionPayments(k, NET, allBack.tx).map((o) => o.address),
+    [p.clientAddress],
+  );
+  assert.throws(() => buildDisputeSettlement(k, { ...base, toContractorSompi: ESCROW_UTXO.amountSompi }), /nothing for the fee/);
+  assert.throws(() => buildDisputeSettlement(k, { ...base, toContractorSompi: -1n }), /between 0 and/);
+  assert.throws(() => buildDisputeSettlement(k, { ...base, clientAddress: p.contractorAddress, toContractorSompi: 1n }), /must differ/);
+  const main = p.client.toAddress("mainnet").toString();
+  assert.throws(() => buildDisputeSettlement(k, { ...base, clientAddress: main, toContractorSompi: 1n }), /not a testnet/);
+  // The verifier's key cannot stand in for the client on a settlement.
+  assert.throws(() => signEscrowInput(k, allBack.tx, p.params, "client", p.verifier), /does not match the escrow's client/);
+});
+
+test("negative test guard: early refund only on a testnet node, testnet escrow, DAA lock time not yet reached", () => {
+  const params: EscrowParams = {
+    specSha256: SPEC,
+    clientPubKey: "11".repeat(32),
+    contractorPubKey: "22".repeat(32),
+    verifierPubKey: "33".repeat(32),
+    refundLockTime: LOCK,
+    network: NET,
+  };
+  assert.doesNotThrow(() => assertEarlyRefundNegativeTest("testnet-10", params, LOCK - 1n));
+  for (const net of ["mainnet", "devnet", "simnet", "testnet-12", ""]) {
+    assert.throws(() => assertEarlyRefundNegativeTest(net, params, LOCK - 1n), /testnet only/, net);
+  }
+  assert.throws(() => assertEarlyRefundNegativeTest("testnet-10", { ...params, network: "kaspa-mainnet" }, LOCK - 1n), /testnet-only/);
+  assert.throws(() => assertEarlyRefundNegativeTest("testnet-10", params, LOCK), /already been reached/);
+  assert.throws(() => assertEarlyRefundNegativeTest("testnet-10", params, LOCK + 5n), /real refund/);
+  assert.throws(
+    () => assertEarlyRefundNegativeTest("testnet-10", { ...params, refundLockTime: 1_900_000_000_000n }, 0n),
+    /DAA-score lock time/,
   );
 });
 

@@ -88,7 +88,8 @@ matters ([aspectron.org](https://aspectron.org/en/projects/kaspa-wasm.html)).
 - Testnet first: the full fund → release and fund → refund flows run on testnet
   through the SDK before mainnet is even discussed.
   Done 2026-11-30 on testnet-10 (kaspad 2.1.0), first attempt, no code changes;
-  transaction IDs in [testnet-runbook.md](../testnet-runbook.md#results).
+  dispute settlement (client + contractor) and the early-refund rejection done
+  the same day; transaction IDs in [testnet-runbook.md](../testnet-runbook.md#results).
 - The SDK becomes part of the audit scope as a supply-chain item (pinning,
   checksum, provenance), not as code we review line by line.
 
@@ -103,11 +104,17 @@ matters ([aspectron.org](https://aspectron.org/en/projects/kaspa-wasm.html)).
   co-signing policy (`src/kaspa/policy.ts`). Not done.
 - **Legal review** of the escrow flow (money transmission) with counsel, as in
   [compliance.md](../compliance.md). Not done.
-- **Dispute settlement on testnet.** The client + contractor release is built and
-  tested offline but has not been spent on testnet-10. Not done.
-- **Early-refund rejection on a node.** The 2026-11-30 run proves a refund after
-  the lock time is accepted; that a node rejects one before it has not been
-  checked live. Not done.
+- **Dispute settlement on testnet.** Done 2026-11-30: a client + contractor
+  settlement (no verifier, two outputs) was accepted by kaspad 2.1.0 on
+  testnet-10. The client + verifier release under a written dispute resolution
+  is still offline-only.
+- **Early-refund rejection on a node.** Done 2026-11-30: a client refund
+  submitted about a day before its DAA-score lock time was rejected by kaspad
+  2.1.0 with `transaction input #0 is not finalized` (transaction finality, which
+  the node checks before the script). Not checked live: a refund whose
+  transaction lock time is below the escrow's, so finality passes and only the
+  script's `OP_CHECKLOCKTIMEVERIFY` should fail; `buildRefundTransaction`
+  refuses to build one.
 - **Address decoding findings from the new fuzz work**:
   - Fixed in PR #24: `decodeAddress` now rejects non-canonical padding (unused
     padding bits set, or an extra 5-bit group), so each payload has exactly one
@@ -168,8 +175,8 @@ All of these, in addition to the existing legal gates:
    tests in CI (planned below), all passing.
 2. Full fund → release and fund → refund flows run successfully on testnet
    through the SDK, including a dispute settlement (client + contractor).
-   Fund → release and fund → refund: done 2026-11-30 (runbook). Dispute
-   settlement: not yet.
+   Fund → release, fund → refund and dispute settlement (client + contractor):
+   done 2026-11-30 (runbook), plus a node rejecting an early refund.
 3. An **independent outside review** of the in-scope code by a reviewer with
    Kaspa/Bitcoin-script and cryptography experience who did not write it, with a
    written report; all high and medium findings fixed or explicitly accepted by
@@ -220,7 +227,9 @@ signatures are randomized, so offline tests check structure, fees and key
 handling, and the script engine check is the testnet run
 ([testnet-runbook.md](../testnet-runbook.md)), which passed on 2026-11-30: the
 node accepted the co-signed release (key order, no dummy element,
-`ESCROW_SIG_OP_COUNT = 4`) and the CLTV refund (DAA-score lock time, sequence 0). Item 5 (an independent BLAKE2b)
+`ESCROW_SIG_OP_COUNT = 4`), the CLTV refund (DAA-score lock time, sequence 0),
+the client + contractor dispute settlement, and rejected a refund sent before
+its lock time. Item 5 (an independent BLAKE2b)
 is still open; BLAKE2b is cross-checked indirectly through the P2SH hashes.
 
 Original plan:

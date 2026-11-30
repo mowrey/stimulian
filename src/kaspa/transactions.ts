@@ -364,3 +364,78 @@ export function finalizeRefund(tx: SdkTransaction, escrow: Escrow, clientSig: st
   tx.inputs[0].signatureScript = refundSignatureScript(escrow.redeemScript, clientSig);
   return tx;
 }
+
+// ---------------------------------------------------------------- dispute settlement
+
+export interface SettlementRequest {
+  escrow: Escrow;
+  params: EscrowParams;
+  utxo: EscrowUtxo;
+  contractorAddress: string;
+  clientAddress: string;
+  /** What the contractor gets; the client gets the rest minus the fee. */
+  toContractorSompi: bigint;
+}
+
+/**
+ * Unsigned dispute settlement: the client and the contractor agree a split
+ * between themselves and both sign (no verifier). The contractor gets
+ * `toContractorSompi`, the client the remainder minus the SDK's minimum fee; an
+ * output of zero is left out. Same transaction shape as a release (lock time 0),
+ * so it is signed with signEscrowInput by "client" and "contractor" and put
+ * together with finalizeRelease.
+ */
+export function buildDisputeSettlement(sdk: KaspaSdk, req: SettlementRequest): BuiltTransaction {
+  assertTestnetAddress(req.contractorAddress, "contractor address");
+  assertTestnetAddress(req.clientAddress, "client address");
+  if (req.contractorAddress === req.clientAddress) throw new Error("contractor and client addresses must differ");
+  const total = req.utxo.amountSompi;
+  if (req.toContractorSompi < 0n || req.toContractorSompi > total) {
+    throw new Error(`contractor share must be between 0 and the escrow value (${total} sompi)`);
+  }
+  const outputs = (fee: bigint): Payment[] => {
+    const toClient = total - req.toContractorSompi - fee;
+    const out: Payment[] = [];
+    if (req.toContractorSompi > 0n) out.push({ address: req.contractorAddress, amountSompi: req.toContractorSompi });
+    if (toClient > 0n) out.push({ address: req.clientAddress, amountSompi: toClient });
+    if (toClient < 0n || out.length === 0) {
+      throw new Error(`escrow holds ${total} sompi; contractor share ${req.toContractorSompi} leaves nothing for the fee (${fee})`);
+    }
+    return out;
+  };
+  const base = { escrow: req.escrow, params: req.params, utxo: req.utxo };
+  // Storage mass depends on the output values, so settle the fee on the real split.
+  let fee = estimateSpendFee(sdk, { ...base, outputs: outputs(0n) }, "release");
+  for (let i = 0; i < 3; i++) {
+    const need = estimateSpendFee(sdk, { ...base, outputs: outputs(fee) }, "release");
+    if (need <= fee) return buildReleaseTransaction(sdk, { ...base, outputs: outputs(fee) });
+    fee = need;
+  }
+  throw new Error("could not settle the dispute settlement fee; try a rounder split");
+}
+
+// ---------------------------------------------------------------- negative test guard
+
+const NEGATIVE_TEST_NODE_NETWORKS = new Set(["testnet-10", "testnet-11"]);
+
+/**
+ * Guard for the testnet-only negative check that submits a refund BEFORE its
+ * lock time, to see the node reject it. Refuses unless the node reports a
+ * testnet network id, the escrow is a testnet escrow, the lock time is a DAA
+ * score, and that score has not been reached (otherwise the "negative" test
+ * would be a real refund).
+ */
+export function assertEarlyRefundNegativeTest(nodeNetworkId: string, params: EscrowParams, virtualDaaScore: bigint): void {
+  if (!NEGATIVE_TEST_NODE_NETWORKS.has(nodeNetworkId)) {
+    throw new Error(`refusing the early-refund negative test on ${nodeNetworkId}: testnet only. ${MAINNET_REFUSED}`);
+  }
+  sdkNetworkId(params.network);
+  if (params.refundLockTime >= LOCK_TIME_THRESHOLD) {
+    throw new Error("early-refund negative test needs a DAA-score lock time");
+  }
+  if (virtualDaaScore >= params.refundLockTime) {
+    throw new Error(
+      `lock time ${params.refundLockTime} has already been reached (DAA ${virtualDaaScore}); this would be a real refund, not a negative test`,
+    );
+  }
+}
