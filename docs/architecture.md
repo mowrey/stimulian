@@ -89,9 +89,18 @@ in key order and no dummy element, `OP_CHECKLOCKTIMEVERIFY` that pops its operan
 lock times below 500,000,000,000 read as DAA scores and above as Unix ms.
 Address encoding is tested against rusty-kaspa's own vectors.
 
+**Transaction approach (decided, [ADR 0001](adr/0001-kaspa-transaction-approach.md)):**
+funding, release and refund transactions are built and signed with the official
+Kaspa WASM SDK; we do not hand-roll the sighash or Schnorr signing. The
+hand-rolled BLAKE2b, address and script code stays, is property-tested
+(`test/kaspa-property.test.ts`), will be cross-checked against the SDK, and needs
+an independent outside review before any mainnet use. The ADR also holds the
+threat model and audit plan.
+
 Open items before any mainnet use:
-- Build and sign the funding and release transactions (Kaspa sighash) against
-  the official Kaspa WASM SDK, and run the full flow on testnet.
+- Build and sign the funding, release and refund transactions with the SDK
+  (not started), add the SDK cross-check tests, and run the full flow on testnet.
+- Independent outside review of the hand-rolled crypto (ADR 0001).
 - Give the verifier a Schnorr (secp256k1) key; the Ed25519 proof key attests to it.
 - Legal review of the escrow flow (money transmission) with counsel.
 - Kaspa's newer introspection opcodes (KIP-10) could let the script itself
