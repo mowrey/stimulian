@@ -37,12 +37,20 @@ async function main(): Promise<void> {
     sourceSha256: createHash("sha256").update(xml).digest("hex"),
     generatedAt: new Date().toISOString(),
   });
-  if (list.addressCount === 0) throw new Error("no digital currency addresses found: refusing to write an empty list (did the format change?)");
+  if (list.addressCount === 0)
+    throw new Error("no digital currency addresses found: refusing to write an empty list (did the format change?)");
   const out = values.out ?? OUT;
   writeFileSync(out, JSON.stringify(list, null, 1) + "\n");
   console.log(`OFAC SDN published ${list.publishDate}: ${list.addressCount} addresses from ${list.sdnEntryCount} SDN entries`);
-  console.log(Object.entries(list.byCurrency).map(([k, v]) => `${k}=${v}`).join(" "));
+  console.log(
+    Object.entries(list.byCurrency)
+      .map(([k, v]) => `${k}=${v}`)
+      .join(" "),
+  );
   console.log(`wrote ${String(out)}`);
 }
 
-main().catch((e) => { console.error((e as Error).message); process.exit(1); });
+main().catch((e) => {
+  console.error((e as Error).message);
+  process.exit(1);
+});

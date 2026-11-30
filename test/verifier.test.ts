@@ -46,13 +46,25 @@ test("canonical JSON is key-order independent", () => {
 test("spec validation rejects bad specs", () => {
   assert.throws(() => validateSpec({ schema: "x" }), /invalid milestone spec/);
   assert.throws(() => spec({ criteria: [{ id: "x", type: "file_exists", path: "../etc/passwd" }] }), /inside the repository/);
-  assert.throws(() => spec({ criteria: [{ id: "x", type: "file_exists", path: "a" }, { id: "x", type: "file_exists", path: "b" }] }), /duplicated/);
+  assert.throws(
+    () =>
+      spec({
+        criteria: [
+          { id: "x", type: "file_exists", path: "a" },
+          { id: "x", type: "file_exists", path: "b" },
+        ],
+      }),
+    /duplicated/,
+  );
   assert.throws(() => spec({ payout: { amountSompi: "1.5", network: "kaspa-testnet-10" } }), /amountSompi/);
 });
 
 test("all criteria pass on a good delivery", async () => {
   const results = await checkAll(spec().criteria, { repoDir: repo(good), allowExec: false });
-  assert.ok(results.every((r) => r.passed), JSON.stringify(results));
+  assert.ok(
+    results.every((r) => r.passed),
+    JSON.stringify(results),
+  );
 });
 
 test("criteria fail on a bad delivery", async () => {
@@ -69,7 +81,9 @@ test("command criteria are refused unless exec is allowed", async () => {
 });
 
 test("github_check reads the check run conclusion", async () => {
-  const fake = (conclusion: string) => (async () => new Response(JSON.stringify({ check_runs: [{ name: "milestone-tests", status: "completed", conclusion }] }))) as typeof fetch;
+  const fake = (conclusion: string) =>
+    (async () =>
+      new Response(JSON.stringify({ check_runs: [{ name: "milestone-tests", status: "completed", conclusion }] }))) as typeof fetch;
   const c = { id: "tests", type: "github_check" as const, name: "milestone-tests" };
   const ctx = (f: typeof fetch) => ({ repoDir: ".", repo: "client/app", commit: SHA, allowExec: false, github: { fetchImpl: f } });
   assert.equal((await checkCriterion(c, ctx(fake("success")))).passed, true);

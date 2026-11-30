@@ -3,7 +3,15 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { decodeAddress, encodeAddress, VERSION } from "../src/kaspa/address.ts";
 import { blake2b } from "../src/kaspa/blake2b.ts";
-import { buildEscrow, buildRedeemScript, checkRefundLockTime, LOCK_TIME_THRESHOLD, parseLockTime, refundSignatureScript, releaseSignatureScript } from "../src/kaspa/escrow.ts";
+import {
+  buildEscrow,
+  buildRedeemScript,
+  checkRefundLockTime,
+  LOCK_TIME_THRESHOLD,
+  parseLockTime,
+  refundSignatureScript,
+  releaseSignatureScript,
+} from "../src/kaspa/escrow.ts";
 import { disassemble, hex, ScriptBuilder } from "../src/kaspa/script.ts";
 
 // Test-only gates, as if legal review were done, to check address encoding.
@@ -28,9 +36,18 @@ test("P2SH hash of a 2-of-4 multisig redeem script (BLAKE2b-256, cross-checked w
 });
 
 test("address encoding matches rusty-kaspa vectors", () => {
-  assert.equal(encodeAddress("kaspatest", VERSION.PubKey, new Uint8Array(32)), "kaspatest:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqhqrxplya");
-  assert.equal(encodeAddress("kaspa", VERSION.PubKey, new Uint8Array(32)), "kaspa:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkx9awp4e");
-  assert.equal(encodeAddress("kaspatest", VERSION.PubKeyECDSA, new Uint8Array(33)), "kaspatest:qyqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqhe837j2d");
+  assert.equal(
+    encodeAddress("kaspatest", VERSION.PubKey, new Uint8Array(32)),
+    "kaspatest:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqhqrxplya",
+  );
+  assert.equal(
+    encodeAddress("kaspa", VERSION.PubKey, new Uint8Array(32)),
+    "kaspa:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkx9awp4e",
+  );
+  assert.equal(
+    encodeAddress("kaspatest", VERSION.PubKeyECDSA, new Uint8Array(33)),
+    "kaspatest:qyqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqhe837j2d",
+  );
   const k = hex.from("ba01fc5f4e9d9879599c69a3dafdb835a7255e5f2e934e9322ecd3af190ab0f60e");
   const a = "kaspatest:qxaqrlzlf6wes72en3568khahq66wf27tuhfxn5nytkd8tcep2c0vrse6gdmpks";
   assert.equal(encodeAddress("kaspatest", VERSION.PubKeyECDSA, k), a);
@@ -47,11 +64,21 @@ test("script builder pushes canonically like rusty-kaspa", () => {
 
 const K = { a: "11".repeat(32), b: "22".repeat(32), c: "33".repeat(32) };
 const SPEC = "ab".repeat(32);
-const params = { specSha256: SPEC, clientPubKey: K.a, contractorPubKey: K.b, verifierPubKey: K.c, refundLockTime: 123_456_789n, network: "kaspa-testnet-10" as const };
+const params = {
+  specSha256: SPEC,
+  clientPubKey: K.a,
+  contractorPubKey: K.b,
+  verifierPubKey: K.c,
+  refundLockTime: 123_456_789n,
+  network: "kaspa-testnet-10" as const,
+};
 
 test("escrow script has the intended shape", () => {
   const e = buildEscrow(params);
-  assert.equal(e.asm, `${SPEC} OP_DROP OP_IF OP_2 ${K.a} ${K.b} ${K.c} OP_3 OP_CHECKMULTISIG OP_ELSE 15cd5b07 OP_CHECKLOCKTIMEVERIFY ${K.a} OP_CHECKSIG OP_ENDIF`);
+  assert.equal(
+    e.asm,
+    `${SPEC} OP_DROP OP_IF OP_2 ${K.a} ${K.b} ${K.c} OP_3 OP_CHECKMULTISIG OP_ELSE 15cd5b07 OP_CHECKLOCKTIMEVERIFY ${K.a} OP_CHECKSIG OP_ENDIF`,
+  );
   assert.match(e.address, /^kaspatest:p/);
   assert.equal(e.scriptPublicKey, "aa20" + hex.to(blake2b(hex.from(e.redeemScript), 32)) + "87");
   assert.equal(decodeAddress(e.address).version, VERSION.ScriptHash);

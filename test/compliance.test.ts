@@ -4,7 +4,13 @@ import { test } from "node:test";
 import { assertFeesAllowed, LEGAL_GATES, mainnetAllowed } from "../src/compliance/gates.ts";
 import { extractDigitalCurrencyAddresses, isoPublishDate } from "../src/compliance/sdn.ts";
 import {
-  BUNDLED_SDN_LIST, listAgeDays, loadBundledSdnList, MAX_LIST_AGE_DAYS, parseDenylist, parseSdnList, screenAddresses,
+  BUNDLED_SDN_LIST,
+  listAgeDays,
+  loadBundledSdnList,
+  MAX_LIST_AGE_DAYS,
+  parseDenylist,
+  parseSdnList,
+  screenAddresses,
 } from "../src/compliance/screening.ts";
 import { encodeAddress, VERSION } from "../src/kaspa/address.ts";
 import { verifierCosignDecision } from "../src/kaspa/policy.ts";
@@ -16,7 +22,9 @@ test("legal gates are locked by default and frozen", () => {
   assert.equal(LEGAL_GATES.mainnetLegalReviewComplete, false);
   assert.equal(LEGAL_GATES.feesAttorneySignoff, false);
   assert.ok(Object.isFrozen(LEGAL_GATES));
-  assert.throws(() => { (LEGAL_GATES as { feesAttorneySignoff: boolean }).feesAttorneySignoff = true; });
+  assert.throws(() => {
+    (LEGAL_GATES as { feesAttorneySignoff: boolean }).feesAttorneySignoff = true;
+  });
   assert.equal(mainnetAllowed(true), false);
   assert.equal(mainnetAllowed(false, { mainnetLegalReviewComplete: true, feesAttorneySignoff: false }), false);
   assert.equal(mainnetAllowed(true, { mainnetLegalReviewComplete: true, feesAttorneySignoff: false }), true);
@@ -25,31 +33,57 @@ test("legal gates are locked by default and frozen", () => {
 });
 
 test("mainnet co-signing needs opt-in and the legal-review gate", () => {
-  const C = addr(1), K = addr(2);
+  const C = addr(1),
+    K = addr(2);
   const req = {
-    network: "kaspa-mainnet" as const, specSha256: "ab".repeat(32), cosignWith: "contractor" as const,
-    outputs: [{ address: C, amountSompi: 10n }], contractorAddress: C, clientAddress: K,
+    network: "kaspa-mainnet" as const,
+    specSha256: "ab".repeat(32),
+    cosignWith: "contractor" as const,
+    outputs: [{ address: C, amountSompi: 10n }],
+    contractorAddress: C,
+    clientAddress: K,
     proof: { valid: true, specSha256: "ab".repeat(32) },
   };
   assert.match(verifierCosignDecision(req, { allowMainnet: true }).reasons.join(), /mainnet co-signing is disabled/);
-  assert.equal(verifierCosignDecision(req, { allowMainnet: true, gates: { mainnetLegalReviewComplete: true, feesAttorneySignoff: false } }).allow, true);
+  assert.equal(
+    verifierCosignDecision(req, { allowMainnet: true, gates: { mainnetLegalReviewComplete: true, feesAttorneySignoff: false } }).allow,
+    true,
+  );
 });
 
 test("an operator fee output is refused even with the fee gate set", () => {
-  const C = addr(1, "kaspatest"), K = addr(2, "kaspatest"), S = addr(3, "kaspatest");
-  const d = verifierCosignDecision({
-    network: "kaspa-testnet-10", specSha256: "ab".repeat(32), cosignWith: "contractor",
-    outputs: [{ address: C, amountSompi: 95n }, { address: S, amountSompi: 5n }], contractorAddress: C, clientAddress: K,
-    proof: { valid: true, specSha256: "ab".repeat(32) },
-  }, { operatorAddresses: [S], gates: { mainnetLegalReviewComplete: true, feesAttorneySignoff: true } });
+  const C = addr(1, "kaspatest"),
+    K = addr(2, "kaspatest"),
+    S = addr(3, "kaspatest");
+  const d = verifierCosignDecision(
+    {
+      network: "kaspa-testnet-10",
+      specSha256: "ab".repeat(32),
+      cosignWith: "contractor",
+      outputs: [
+        { address: C, amountSompi: 95n },
+        { address: S, amountSompi: 5n },
+      ],
+      contractorAddress: C,
+      clientAddress: K,
+      proof: { valid: true, specSha256: "ab".repeat(32) },
+    },
+    { operatorAddresses: [S], gates: { mainnetLegalReviewComplete: true, feesAttorneySignoff: true } },
+  );
   assert.equal(d.allow, false);
   assert.match(d.reasons.join(), /fees are never taken from escrow/);
 });
 
 test("the verifier refuses to sign a proof for a mainnet payout", () => {
   const spec = {
-    schema: "stimuli.milestone/v1", id: "m1", title: "t", repo: "o/r", contractor: { github: "c" }, client: { name: "x" },
-    payout: { amountSompi: "1", network: "kaspa-mainnet" as const }, criteria: [],
+    schema: "stimuli.milestone/v1",
+    id: "m1",
+    title: "t",
+    repo: "o/r",
+    contractor: { github: "c" },
+    client: { name: "x" },
+    payout: { amountSompi: "1", network: "kaspa-mainnet" as const },
+    criteria: [],
   } as unknown as Parameters<typeof buildPayload>[0];
   assert.throws(() => buildPayload(spec, "a".repeat(40), [], "pk"), /mainnet payout/);
 });
@@ -67,14 +101,25 @@ const SAMPLE_XML = `<?xml version="1.0" standalone="yes"?>
 </sdnList>`;
 
 test("SDN XML extraction keeps every chain, dedupes, and records provenance", () => {
-  const l = extractDigitalCurrencyAddresses(SAMPLE_XML, { source: "test", sourceSha256: "0".repeat(64), generatedAt: "2026-11-23T00:00:00Z" });
+  const l = extractDigitalCurrencyAddresses(SAMPLE_XML, {
+    source: "test",
+    sourceSha256: "0".repeat(64),
+    generatedAt: "2026-11-23T00:00:00Z",
+  });
   assert.equal(l.publishDate, "2026-11-20");
   assert.equal(l.sdnEntryCount, 3);
   assert.equal(l.addressCount, 3);
   assert.deepEqual(l.byCurrency, { ETH: 1, KAS: 1, XBT: 1 });
-  assert.deepEqual(l.addresses.find((a) => a.currency === "ETH"), { address: "0xAbC", currency: "ETH", sdnUid: "2", name: "Jane DOE" });
+  assert.deepEqual(
+    l.addresses.find((a) => a.currency === "ETH"),
+    { address: "0xAbC", currency: "ETH", sdnUid: "2", name: "Jane DOE" },
+  );
   const deny = parseDenylist(JSON.stringify(l));
-  assert.deepEqual(screenAddresses(["0xabc", "KASPA:QEXAMPLE", "1abcdef", "clean"], deny).hits.sort(), ["0xabc", "1abcdef", "kaspa:qexample"]);
+  assert.deepEqual(screenAddresses(["0xabc", "KASPA:QEXAMPLE", "1abcdef", "clean"], deny).hits.sort(), [
+    "0xabc",
+    "1abcdef",
+    "kaspa:qexample",
+  ]);
   assert.throws(() => isoPublishDate("2026-11-20"), /Publish_Date/);
 });
 

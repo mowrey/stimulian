@@ -30,10 +30,10 @@ export const LOCK_TIME_THRESHOLD = 500_000_000_000n;
 
 export interface EscrowParams {
   specSha256: string;
-  clientPubKey: string;     // 32-byte x-only Schnorr key, hex
+  clientPubKey: string; // 32-byte x-only Schnorr key, hex
   contractorPubKey: string;
   verifierPubKey: string;
-  refundLockTime: bigint;   // DAA score (< threshold) or Unix ms (>= threshold)
+  refundLockTime: bigint; // DAA score (< threshold) or Unix ms (>= threshold)
   network: Network;
   // Mainnet is refused unless the caller opts in explicitly AND the legal
   // review gate is set (src/compliance/gates.ts, false today). Stimuli Network
@@ -46,8 +46,8 @@ export interface EscrowParams {
 export interface Escrow {
   network: Network;
   address: string;
-  redeemScript: string;        // hex
-  scriptPublicKey: string;     // hex, version 0
+  redeemScript: string; // hex
+  scriptPublicKey: string; // hex, version 0
   asm: string;
   refundLockTime: string;
   refundLockTimeKind: "daa-score" | "unix-ms";
@@ -143,11 +143,7 @@ export const REFUND_WARN_AFTER_MS = 365n * DAY_MS;
 export const REFUND_MAX_MS = 2n * 365n * DAY_MS;
 export const DAA_SCORE_PER_SECOND = 10n;
 
-export function checkRefundLockTime(
-  lockTime: bigint,
-  nowMs: bigint = BigInt(Date.now()),
-  currentDaaScore?: bigint,
-): string[] {
+export function checkRefundLockTime(lockTime: bigint, nowMs: bigint = BigInt(Date.now()), currentDaaScore?: bigint): string[] {
   if (lockTime <= 0n) throw new Error("refund lock time must be positive");
   let leadMs: bigint;
   if (lockTime >= LOCK_TIME_THRESHOLD) {
@@ -163,8 +159,10 @@ export function checkRefundLockTime(
     throw new Error("refund deadline is more than two years away; the client's refund path must stay reachable");
   }
   const warnings: string[] = [];
-  if (leadMs > REFUND_WARN_AFTER_MS) warnings.push("refund deadline is more than a year away; the client cannot reclaim unreleased funds before then");
-  if (leadMs < REFUND_MIN_LEAD_MS) warnings.push("refund deadline is less than a day away; the contractor has almost no protected time to deliver");
+  if (leadMs > REFUND_WARN_AFTER_MS)
+    warnings.push("refund deadline is more than a year away; the client cannot reclaim unreleased funds before then");
+  if (leadMs < REFUND_MIN_LEAD_MS)
+    warnings.push("refund deadline is less than a day away; the contractor has almost no protected time to deliver");
   return warnings;
 }
 

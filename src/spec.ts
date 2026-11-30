@@ -44,11 +44,19 @@ export function validateSpec(raw: unknown): MilestoneSpec {
     if (!c?.id) errs.push(`${at}.id is required`);
     else if (ids.has(c.id)) errs.push(`${at}.id "${c.id}" is duplicated`);
     else ids.add(c.id);
-    if (!TYPES.has(c?.type)) { errs.push(`${at}.type "${c?.type}" is unknown`); continue; }
+    if (!TYPES.has(c?.type)) {
+      errs.push(`${at}.type "${c?.type}" is unknown`);
+      continue;
+    }
     if ((c.type === "file_exists" || c.type === "file_contains") && !c.path) errs.push(`${at}.path is required`);
     if (c.type === "file_contains" || c.type === "forbid_pattern") {
       if (!c.pattern) errs.push(`${at}.pattern is required`);
-      else try { new RegExp(c.pattern); } catch { errs.push(`${at}.pattern is not a valid regex`); }
+      else
+        try {
+          new RegExp(c.pattern);
+        } catch {
+          errs.push(`${at}.pattern is not a valid regex`);
+        }
     }
     if (c.type === "command" && !c.run) errs.push(`${at}.run is required`);
     if (c.type === "github_check" && !c.name) errs.push(`${at}.name is required`);

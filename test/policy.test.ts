@@ -25,7 +25,14 @@ const release = (over: Partial<CosignRequest> = {}): CosignRequest => ({
 test("proof-backed release to the contractor is allowed", () => {
   assert.deepEqual(verifierCosignDecision(release()), { allow: true, reasons: [] });
   // change back to the client is fine
-  const d = verifierCosignDecision(release({ outputs: [{ address: CONTRACTOR, amountSompi: 5n }, { address: CLIENT, amountSompi: 5n }] }));
+  const d = verifierCosignDecision(
+    release({
+      outputs: [
+        { address: CONTRACTOR, amountSompi: 5n },
+        { address: CLIENT, amountSompi: 5n },
+      ],
+    }),
+  );
   assert.equal(d.allow, true);
 });
 
@@ -33,31 +40,57 @@ test("contractor release needs a valid proof for the bound spec", () => {
   assert.match(verifierCosignDecision(release({ proof: undefined })).reasons.join(), /valid milestone proof/);
   assert.match(verifierCosignDecision(release({ proof: { valid: false, specSha256: SPEC } })).reasons.join(), /valid milestone proof/);
   assert.match(verifierCosignDecision(release({ proof: { valid: true, specSha256: "cd".repeat(32) } })).reasons.join(), /different spec/);
-  assert.match(verifierCosignDecision(release({ outputs: [{ address: CLIENT, amountSompi: 5n }] })).reasons.join(), /must pay the contractor/);
+  assert.match(
+    verifierCosignDecision(release({ outputs: [{ address: CLIENT, amountSompi: 5n }] })).reasons.join(),
+    /must pay the contractor/,
+  );
 });
 
 test("never pays an operator or a stranger from escrow", () => {
   assert.equal(PLATFORM_FEE_FROM_ESCROW, false);
   const fee = verifierCosignDecision(
-    release({ outputs: [{ address: CONTRACTOR, amountSompi: 95n }, { address: STIMULI, amountSompi: 5n }] }),
+    release({
+      outputs: [
+        { address: CONTRACTOR, amountSompi: 95n },
+        { address: STIMULI, amountSompi: 5n },
+      ],
+    }),
     { operatorAddresses: [STIMULI] },
   );
   assert.equal(fee.allow, false);
   assert.match(fee.reasons.join(), /fees are never taken from escrow/);
-  const other = verifierCosignDecision(release({ outputs: [{ address: CONTRACTOR, amountSompi: 95n }, { address: STRANGER, amountSompi: 5n }] }));
+  const other = verifierCosignDecision(
+    release({
+      outputs: [
+        { address: CONTRACTOR, amountSompi: 95n },
+        { address: STRANGER, amountSompi: 5n },
+      ],
+    }),
+  );
   assert.match(other.reasons.join(), /neither the agreed contractor nor client/);
-  const asParty = verifierCosignDecision(release({ contractorAddress: STIMULI, outputs: [{ address: STIMULI, amountSompi: 5n }] }), { operatorAddresses: [STIMULI] });
+  const asParty = verifierCosignDecision(release({ contractorAddress: STIMULI, outputs: [{ address: STIMULI, amountSompi: 5n }] }), {
+    operatorAddresses: [STIMULI],
+  });
   assert.match(asParty.reasons.join(), /operator address is listed as a party/);
 });
 
 test("client + verifier needs a signed dispute resolution", () => {
-  const early = verifierCosignDecision(release({ cosignWith: "client", proof: undefined, outputs: [{ address: CLIENT, amountSompi: 5n }] }));
+  const early = verifierCosignDecision(
+    release({ cosignWith: "client", proof: undefined, outputs: [{ address: CLIENT, amountSompi: 5n }] }),
+  );
   assert.equal(early.allow, false);
   assert.match(early.reasons.join(), /dispute resolution/);
-  const ruled = verifierCosignDecision(release({
-    cosignWith: "client", proof: undefined, disputeResolutionId: "DR-1",
-    outputs: [{ address: CLIENT, amountSompi: 3n }, { address: CONTRACTOR, amountSompi: 2n }],
-  }));
+  const ruled = verifierCosignDecision(
+    release({
+      cosignWith: "client",
+      proof: undefined,
+      disputeResolutionId: "DR-1",
+      outputs: [
+        { address: CLIENT, amountSompi: 3n },
+        { address: CONTRACTOR, amountSompi: 2n },
+      ],
+    }),
+  );
   assert.deepEqual(ruled, { allow: true, reasons: [] });
 });
 

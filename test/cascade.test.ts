@@ -69,7 +69,7 @@ test("Proposition 2: extinction q is the smallest root of q = (1 - delta + delta
 
 test("Section 5.2: asymptotic survival 1 - q is 0.402 at n delta = 1.2 and 0.710 at 1.5", () => {
   close(survivalProbability(at(1.2)), 0.402, 5e-4);
-  close(survivalProbability(at(1.5)), 0.710, 5e-4);
+  close(survivalProbability(at(1.5)), 0.71, 5e-4);
 });
 
 test("Remark 1 / Section 5.2: critical survival estimate 2 / (sigma^2 k) is about 0.067 at k = 40", () => {
@@ -79,7 +79,7 @@ test("Remark 1 / Section 5.2: critical survival estimate 2 / (sigma^2 k) is abou
 test("Table 1: exact extinction within 13 hops matches the simulated fractions 0.977, 0.840, 0.591", () => {
   // Table 1 reports Monte Carlo fractions (4,000 runs); the exact values are phi^13(0).
   close(extinctionByHop(at(0.8), 13), 0.977, 0.01);
-  close(extinctionByHop(at(1.0), 13), 0.840, 0.01);
+  close(extinctionByHop(at(1.0), 13), 0.84, 0.01);
   close(extinctionByHop(at(1.2), 13), 0.591, 0.015);
   assert.equal(extinctionByHop(at(1.2), 0), 0);
 });

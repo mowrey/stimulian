@@ -47,14 +47,16 @@ function checkGate({ alpha, theta }: GateParams): void {
 }
 
 function checkVec(v: Vec, d: number, name: string): void {
-  if (!Array.isArray(v) || v.length !== d) throw new RangeError(`${name} must be a vector of dimension ${d}, got ${Array.isArray(v) ? v.length : typeof v}`);
+  if (!Array.isArray(v) || v.length !== d)
+    throw new RangeError(`${name} must be a vector of dimension ${d}, got ${Array.isArray(v) ? v.length : typeof v}`);
   for (const x of v) checkFinite(x, `${name} entries`);
 }
 
 function checkScores(capabilities: readonly number[], validations: readonly number[]): void {
   if (capabilities.length === 0) throw new RangeError("at least one contribution is required");
   if (capabilities.length !== validations.length) throw new RangeError("capabilities and validations must have the same length");
-  for (const c of capabilities) if (!(Number.isFinite(c) && c > 0)) throw new RangeError(`capability must be a finite number > 0, got ${c}`);
+  for (const c of capabilities)
+    if (!(Number.isFinite(c) && c > 0)) throw new RangeError(`capability must be a finite number > 0, got ${c}`);
   for (const v of validations) if (!(v >= 0 && v <= 1)) throw new RangeError(`validation score must be in [0, 1], got ${v}`);
 }
 
@@ -70,7 +72,10 @@ function sub(a: Vec, b: Vec): number[] {
 
 /** Capability weights w_i = c_i / sum_j c_j (Definition 3). Normalised over all N nodes, so they do not depend on theta. */
 export function capabilityWeights(capabilities: readonly number[]): number[] {
-  checkScores(capabilities, capabilities.map(() => 0));
+  checkScores(
+    capabilities,
+    capabilities.map(() => 0),
+  );
   const total = capabilities.reduce((s, c) => s + c, 0);
   return capabilities.map((c) => c / total);
 }
@@ -161,7 +166,11 @@ export function stepMoments(models: readonly ResponseModel[], p: GateParams, ide
     checkVec(m.signal, d, `signal ${i}`);
     if (!(Number.isFinite(m.sigma) && m.sigma >= 0)) throw new RangeError(`sigma must be a finite number >= 0, got ${m.sigma}`);
   });
-  const a = effectiveWeights(models.map((m) => m.capability), models.map((m) => m.validation), p.theta);
+  const a = effectiveWeights(
+    models.map((m) => m.capability),
+    models.map((m) => m.validation),
+    p.theta,
+  );
   const mean = new Array<number>(d).fill(0);
   let varSum = 0;
   a.forEach((ai, i) => {
@@ -257,7 +266,11 @@ export function gaussian(seed: number): () => number {
   const u = mulberry32(seed);
   let spare: number | undefined;
   return () => {
-    if (spare !== undefined) { const s = spare; spare = undefined; return s; }
+    if (spare !== undefined) {
+      const s = spare;
+      spare = undefined;
+      return s;
+    }
     let a = 0;
     while (a <= Number.EPSILON) a = u();
     const b = u();
@@ -288,7 +301,10 @@ export const PAPER_SETUP: Readonly<SyntheticSetup> = Object.freeze({
   decoyScale: 0.5,
 });
 
-interface Node { capability: number; misaligned: boolean }
+interface Node {
+  capability: number;
+  misaligned: boolean;
+}
 
 function unitVector(rand: () => number, d: number): number[] {
   const v = Array.from({ length: d }, rand);
@@ -450,7 +466,10 @@ export function simulateRefinement(o: RefinementSimOptions): RefinementSimResult
     for (let t = 0; t < o.rounds; t++) {
       if (!capped) {
         // Partial Fisher-Yates: the first N entries of idx become this round's active set.
-        for (let i = 0; i < N; i++) { const j = i + Math.floor(u() * (M - i)); [idx[i], idx[j]] = [idx[j], idx[i]]; }
+        for (let i = 0; i < N; i++) {
+          const j = i + Math.floor(u() * (M - i));
+          [idx[i], idx[j]] = [idx[j], idx[i]];
+        }
         const g = sub(target, idea);
         const contribs = idx.slice(0, N).map((i) => respond(pool[i], g, decoy, z, s));
         idea = convergeStep(idea, contribs, o).next;
@@ -464,14 +483,24 @@ export function simulateRefinement(o: RefinementSimOptions): RefinementSimResult
   return capRound >= 0 ? { medianError, capRound } : { medianError };
 }
 
-export interface GainEstimate { mean: number; p05: number; p95: number }
+export interface GainEstimate {
+  mean: number;
+  p05: number;
+  p95: number;
+}
 
 /**
  * Section 5.4: distribution of the effective gain per unit alpha, lambda / alpha =
  * sum_i a_i kappa_i, over aligned nodes (kappa_i = c_i for an aligned node, 0 for a
  * misaligned one) at threshold theta, across `draws` independent active sets of N nodes.
  */
-export function estimateGainPerAlpha(o: { theta: number; draws: number; N?: number; seed?: number; setup?: Partial<SyntheticSetup> }): GainEstimate {
+export function estimateGainPerAlpha(o: {
+  theta: number;
+  draws: number;
+  N?: number;
+  seed?: number;
+  setup?: Partial<SyntheticSetup>;
+}): GainEstimate {
   const s: SyntheticSetup = { ...PAPER_SETUP, ...o.setup };
   checkSetup(s);
   checkGate({ alpha: 1, theta: o.theta });
@@ -487,8 +516,18 @@ export function estimateGainPerAlpha(o: { theta: number; draws: number; N?: numb
     const decoy = unitVector(z, s.dim);
     const nodes = Array.from({ length: N }, () => drawNode(u, s));
     const contribs = nodes.map((n) => respond(n, target, decoy, z, s));
-    const a = effectiveWeights(contribs.map((c) => c.capability), contribs.map((c) => c.validation), o.theta);
-    samples.push(effectiveGain(a, nodes.map((n) => (n.misaligned ? 0 : n.capability)), 1));
+    const a = effectiveWeights(
+      contribs.map((c) => c.capability),
+      contribs.map((c) => c.validation),
+      o.theta,
+    );
+    samples.push(
+      effectiveGain(
+        a,
+        nodes.map((n) => (n.misaligned ? 0 : n.capability)),
+        1,
+      ),
+    );
   }
   samples.sort((x, y) => x - y);
   const q = (p: number) => samples[Math.min(samples.length - 1, Math.floor(p * samples.length))];

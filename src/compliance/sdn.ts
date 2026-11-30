@@ -2,17 +2,17 @@
 // SDN XML is flat and regular, so a small tag reader is enough. Not legal advice.
 
 export interface SdnAddress {
-  address: string;   // as published by OFAC (case preserved)
-  currency: string;  // OFAC's code after "Digital Currency Address - ", e.g. XBT, ETH, TRX
-  sdnUid: string;    // OFAC entry uid
-  name: string;      // SDN entry name, for reviewing a hit
+  address: string; // as published by OFAC (case preserved)
+  currency: string; // OFAC's code after "Digital Currency Address - ", e.g. XBT, ETH, TRX
+  sdnUid: string; // OFAC entry uid
+  name: string; // SDN entry name, for reviewing a hit
 }
 
 export interface SdnAddressList {
   schema: "stimuli.ofac-sdn-addresses/v1";
   source: string;
   sourceSha256: string;
-  publishDate: string;     // OFAC Publish_Date, ISO yyyy-mm-dd
+  publishDate: string; // OFAC Publish_Date, ISO yyyy-mm-dd
   generatedAt: string;
   sdnEntryCount: number;
   addressCount: number;
@@ -28,7 +28,12 @@ function tag(block: string, name: string): string | undefined {
 }
 
 function decodeXml(s: string): string {
-  return s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+  return s
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
 }
 
 /** OFAC writes Publish_Date as MM/DD/YYYY. */

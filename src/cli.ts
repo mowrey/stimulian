@@ -35,25 +35,50 @@ GITHUB_TOKEN is used for github_check criteria when set.`;
 const { positionals, values } = parseArgs({
   allowPositionals: true,
   options: {
-    spec: { type: "string" }, "repo-dir": { type: "string", default: "." }, commit: { type: "string" },
-    key: { type: "string" }, out: { type: "string" }, proof: { type: "string" },
-    "trusted-key": { type: "string", multiple: true }, "client-key": { type: "string" },
-    "contractor-key": { type: "string" }, "verifier-key": { type: "string" }, "refund-after": { type: "string" }, "current-daa": { type: "string" },
-    request: { type: "string" }, denylist: { type: "string" }, operator: { type: "string", multiple: true }, "allow-exec": { type: "boolean", default: false },
-    n: { type: "string" }, delta: { type: "string" }, hops: { type: "string", default: "12" }, runs: { type: "string" }, seed: { type: "string", default: "1" },
-    nodes: { type: "string" }, alpha: { type: "string" }, theta: { type: "string", default: "0.6" }, rounds: { type: "string", default: "40" }, replications: { type: "string", default: "3000" },
+    spec: { type: "string" },
+    "repo-dir": { type: "string", default: "." },
+    commit: { type: "string" },
+    key: { type: "string" },
+    out: { type: "string" },
+    proof: { type: "string" },
+    "trusted-key": { type: "string", multiple: true },
+    "client-key": { type: "string" },
+    "contractor-key": { type: "string" },
+    "verifier-key": { type: "string" },
+    "refund-after": { type: "string" },
+    "current-daa": { type: "string" },
+    request: { type: "string" },
+    denylist: { type: "string" },
+    operator: { type: "string", multiple: true },
+    "allow-exec": { type: "boolean", default: false },
+    n: { type: "string" },
+    delta: { type: "string" },
+    hops: { type: "string", default: "12" },
+    runs: { type: "string" },
+    seed: { type: "string", default: "1" },
+    nodes: { type: "string" },
+    alpha: { type: "string" },
+    theta: { type: "string", default: "0.6" },
+    rounds: { type: "string", default: "40" },
+    replications: { type: "string", default: "3000" },
     help: { type: "boolean", short: "h" },
   },
 });
 
 function need(name: string, v: string | undefined): string {
-  if (!v) { console.error(`--${name} is required\n\n${USAGE}`); process.exit(2); }
+  if (!v) {
+    console.error(`--${name} is required\n\n${USAGE}`);
+    process.exit(2);
+  }
   return v;
 }
 
 async function main(): Promise<number> {
   const cmd = positionals[0];
-  if (!cmd || values.help) { console.log(USAGE); return cmd ? 0 : 2; }
+  if (!cmd || values.help) {
+    console.log(USAGE);
+    return cmd ? 0 : 2;
+  }
 
   if (cmd === "keygen") {
     const out = need("out", values.out);
@@ -63,13 +88,19 @@ async function main(): Promise<number> {
     return 0;
   }
 
-  if (cmd === "hash-spec") { console.log(specHash(loadSpec(need("spec", values.spec)))); return 0; }
+  if (cmd === "hash-spec") {
+    console.log(specHash(loadSpec(need("spec", values.spec))));
+    return 0;
+  }
 
   if (cmd === "check" || cmd === "prove") {
     const spec = loadSpec(need("spec", values.spec));
     const commit = cmd === "prove" ? need("commit", values.commit) : values.commit;
     const results = await checkAll(spec.criteria, {
-      repoDir: values["repo-dir"]!, commit, repo: spec.repo, allowExec: values["allow-exec"]!,
+      repoDir: values["repo-dir"]!,
+      commit,
+      repo: spec.repo,
+      allowExec: values["allow-exec"]!,
       github: { token: process.env.GITHUB_TOKEN },
     });
     for (const r of results) console.error(`${r.passed ? "PASS" : "FAIL"}  ${r.id}  ${r.detail}`);
@@ -79,7 +110,8 @@ async function main(): Promise<number> {
       const publicKey = (createPublicKey(createPrivateKey(pem)).export({ type: "spki", format: "der" }) as Buffer).toString("base64");
       const proof = signProof(buildPayload(spec, commit!, results, publicKey), pem);
       const json = JSON.stringify(proof, null, 2) + "\n";
-      if (values.out) writeFileSync(values.out, json); else process.stdout.write(json);
+      if (values.out) writeFileSync(values.out, json);
+      else process.stdout.write(json);
     }
     console.error(passed ? "milestone PASSED" : "milestone FAILED");
     return passed ? 0 : 1;
@@ -89,7 +121,9 @@ async function main(): Promise<number> {
     const proof = JSON.parse(readFileSync(need("proof", values.proof), "utf8")) as MilestoneProof;
     const spec = values.spec ? loadSpec(values.spec) : undefined;
     const res = verifyProof(proof, { spec, trustedKeys: values["trusted-key"] });
-    console.log(res.valid ? `VALID  milestone ${proof.payload.milestoneId} at ${proof.payload.commit}` : "INVALID\n  - " + res.reasons.join("\n  - "));
+    console.log(
+      res.valid ? `VALID  milestone ${proof.payload.milestoneId} at ${proof.payload.commit}` : "INVALID\n  - " + res.reasons.join("\n  - "),
+    );
     return res.valid ? 0 : 1;
   }
 
@@ -131,7 +165,9 @@ async function main(): Promise<number> {
     const decision = verifierCosignDecision(req, { operatorAddresses: values.operator ?? [], denylist });
     if (sdn.ageDays > MAX_LIST_AGE_DAYS) {
       decision.allow = false;
-      decision.reasons.push(`the bundled OFAC SDN list (published ${sdn.publishDate}) is ${sdn.ageDays} days old; refresh it with scripts/update-ofac-sdn.ts before co-signing`);
+      decision.reasons.push(
+        `the bundled OFAC SDN list (published ${sdn.publishDate}) is ${sdn.ageDays} days old; refresh it with scripts/update-ofac-sdn.ts before co-signing`,
+      );
     } else if (sdn.ageDays > WARN_LIST_AGE_DAYS) {
       console.error(`warning: the bundled OFAC SDN list is ${sdn.ageDays} days old (published ${sdn.publishDate}); refresh it soon`);
     }
@@ -141,7 +177,19 @@ async function main(): Promise<number> {
 
   if (cmd === "sdn-status") {
     const sdn = loadBundledSdnList();
-    console.log(JSON.stringify({ publishDate: sdn.publishDate, ageDays: sdn.ageDays, addresses: sdn.denylist.size, byCurrency: sdn.byCurrency, maxAgeDays: MAX_LIST_AGE_DAYS }, null, 2));
+    console.log(
+      JSON.stringify(
+        {
+          publishDate: sdn.publishDate,
+          ageDays: sdn.ageDays,
+          addresses: sdn.denylist.size,
+          byCurrency: sdn.byCurrency,
+          maxAgeDays: MAX_LIST_AGE_DAYS,
+        },
+        null,
+        2,
+      ),
+    );
     return sdn.ageDays > MAX_LIST_AGE_DAYS ? 1 : 0;
   }
 
@@ -156,8 +204,14 @@ async function main(): Promise<number> {
 
   if (cmd === "gate") {
     const N = Number(need("nodes", values.nodes));
-    const thetas = Array.from({ length: 20 }, (_, i) => Math.round((i * 0.95 / 19) * 1e4) / 1e4);
-    const points = simulateGateSweep({ N, alpha: Number(values.alpha ?? "2"), thetas, replications: Number(values.replications), seed: Number(values.seed) });
+    const thetas = Array.from({ length: 20 }, (_, i) => Math.round(((i * 0.95) / 19) * 1e4) / 1e4);
+    const points = simulateGateSweep({
+      N,
+      alpha: Number(values.alpha ?? "2"),
+      thetas,
+      replications: Number(values.replications),
+      seed: Number(values.seed),
+    });
     const best = points.reduce((a, b) => (b.mse < a.mse ? b : a));
     console.log(JSON.stringify({ N, optimum: best, points }, null, 2));
     return 0;
@@ -177,4 +231,10 @@ async function main(): Promise<number> {
   return 2;
 }
 
-main().then((code) => process.exit(code), (e) => { console.error((e as Error).message); process.exit(2); });
+main().then(
+  (code) => process.exit(code),
+  (e) => {
+    console.error((e as Error).message);
+    process.exit(2);
+  },
+);

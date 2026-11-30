@@ -42,7 +42,11 @@ function randomModels(seed: number, N: number, d: number): ResponseModel[] {
 test("Definition 3: capability weights are c_i / sum c_j", () => {
   assert.deepEqual(capabilityWeights([1, 3]), [0.25, 0.75]);
   const w = capabilityWeights([0.2, 0.5, 0.3, 1]);
-  close(w.reduce((a, b) => a + b, 0), 1, 1e-15);
+  close(
+    w.reduce((a, b) => a + b, 0),
+    1,
+    1e-15,
+  );
   close(w[3] / w[0], 5, 1e-12);
 });
 
@@ -71,7 +75,11 @@ test("Definition 3: G(theta) <= 1, so the absorbed update is sub-convex", () => 
   for (const seed of SEEDS) {
     const m = randomModels(seed, 30, 4);
     for (const theta of [0, 0.3, 0.7, 1]) {
-      const G = acceptedGain(m.map((x) => x.capability), m.map((x) => x.validation), theta);
+      const G = acceptedGain(
+        m.map((x) => x.capability),
+        m.map((x) => x.validation),
+        theta,
+      );
       assert.ok(G >= 0 && G <= 1, `G = ${G}`);
     }
     // All scores 1 and theta = 0 gives exactly G = 1.
@@ -96,9 +104,15 @@ test("Proposition 3: mean and variance of the update", () => {
   const sum = [0, 0];
   let sq = 0;
   for (let r = 0; r < R; r++) {
-    const contribs = models.map((x) => ({ capability: x.capability, validation: x.validation, response: x.signal.map((s) => s + x.sigma * z()) }));
+    const contribs = models.map((x) => ({
+      capability: x.capability,
+      validation: x.validation,
+      response: x.signal.map((s) => s + x.sigma * z()),
+    }));
     const u = convergeStep([0, 0], contribs, { alpha: 2, theta: 0 }).update;
-    sum[0] += u[0]; sum[1] += u[1]; sq += u[0] ** 2 + u[1] ** 2;
+    sum[0] += u[0];
+    sum[1] += u[1];
+    sq += u[0] ** 2 + u[1] ** 2;
   }
   const mean = sum.map((s) => s / R);
   close(mean[0], m.mean[0], 0.01);
@@ -114,7 +128,11 @@ test("Proposition 3(i): variance and gain are non-increasing in theta", () => {
     for (let theta = 0; theta <= 1.0000001; theta += 0.025) {
       const t = Math.min(theta, 1);
       const v = stepMoments(models, { alpha: 1.5, theta: t }).traceCov;
-      const g = acceptedGain(models.map((x) => x.capability), models.map((x) => x.validation), t);
+      const g = acceptedGain(
+        models.map((x) => x.capability),
+        models.map((x) => x.validation),
+        t,
+      );
       assert.ok(v <= prevVar + 1e-15 && g <= prevGain + 1e-15, `seed ${seed} theta ${t}`);
       prevVar = v;
       prevGain = g;
@@ -141,7 +159,8 @@ test("Proposition 3(ii): above theta*, bias is (alpha K - 1) g and its norm does
   const alpha = 1;
   const caps = models.map((m) => m.capability);
   const vals = models.map((m) => m.validation);
-  const K = (theta: number) => effectiveWeights(caps, vals, theta).reduce((s, a, i) => s + a * (vals[i] >= thetaStar ? models[i].kappa : 0), 0);
+  const K = (theta: number) =>
+    effectiveWeights(caps, vals, theta).reduce((s, a, i) => s + a * (vals[i] >= thetaStar ? models[i].kappa : 0), 0);
   assert.ok(alpha * K(thetaStar) <= 1);
   let prev = -Infinity;
   for (let theta = thetaStar; theta <= 1; theta += 0.02) {
@@ -156,7 +175,10 @@ test("Proposition 3(ii): above theta*, bias is (alpha K - 1) g and its norm does
   const lo = 0.2;
   const extra = [0, 0];
   effectiveWeights(caps, vals, lo).forEach((a, i) => {
-    if (vals[i] < thetaStar) { extra[0] += alpha * a * models[i].signal[0]; extra[1] += alpha * a * models[i].signal[1]; }
+    if (vals[i] < thetaStar) {
+      extra[0] += alpha * a * models[i].signal[0];
+      extra[1] += alpha * a * models[i].signal[1];
+    }
   });
   const b = stepMoments(models, { alpha, theta: lo }, g).bias!;
   const k = alpha * K(lo) - 1;
@@ -170,7 +192,7 @@ test("Proposition 4(i): bounded responses move at most alpha_t B per round and a
   const respond = () =>
     Array.from({ length: 10 }, (_, i) => {
       const r = [z(), z(), z()];
-      const s = B / Math.max(B, norm(r)) * 0.999;
+      const s = (B / Math.max(B, norm(r))) * 0.999;
       return { capability: 1 + i, validation: 0.5 + 0.05 * i, response: r.map((x) => x * s) };
     });
   const schedule = (t: number) => 1 / (t + 1) ** 2;
@@ -235,7 +257,8 @@ test("Proposition 4(ii): alpha < 2 / kappa_max keeps lambda < 2; lambda > 2 dive
   }
   // Every node fully validated with kappa = 1: lambda = alpha.
   const target = [3, 4];
-  const respond = (idea: readonly number[]) => [1, 2].map((c) => ({ capability: c, validation: 1, response: target.map((x, j) => x - idea[j]) }));
+  const respond = (idea: readonly number[]) =>
+    [1, 2].map((c) => ({ capability: c, validation: 1, response: target.map((x, j) => x - idea[j]) }));
   const res = refine([0, 0], respond, { alpha: 2.5, theta: 0.9, rounds: 12, target });
   res.errors!.forEach((e, t) => assert.ok(e >= 1.5 ** t * 5 * (1 - 1e-12), `t ${t}`));
 });
@@ -245,7 +268,12 @@ test("Corollary 1: a Robbins-Monro schedule averages out zero-mean noise that a 
     const target = [1, 1, 1, 1];
     const kappas = [0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
     const constant = refine([0, 0, 0, 0], contractive(target, kappas, 0.5, seed).respond, { alpha: 1.5, theta: 0, rounds: 2000, target });
-    const decreasing = refine([0, 0, 0, 0], contractive(target, kappas, 0.5, seed).respond, { alpha: (t) => 1.5 / (1 + t / 10), theta: 0, rounds: 2000, target });
+    const decreasing = refine([0, 0, 0, 0], contractive(target, kappas, 0.5, seed).respond, {
+      alpha: (t) => 1.5 / (1 + t / 10),
+      theta: 0,
+      rounds: 2000,
+      target,
+    });
     const tailMean = (e: number[]) => e.slice(-200).reduce((a, b) => a + b, 0) / 200;
     assert.ok(tailMean(decreasing.errors!) < 0.25 * tailMean(constant.errors!), `seed ${seed}`);
   }
@@ -333,7 +361,10 @@ test("seeded simulations are deterministic", () => {
   const a = simulateGateSweep({ N: 10, alpha: 2, thetas: [0, 0.5], replications: 50, seed: 9 });
   const b = simulateGateSweep({ N: 10, alpha: 2, thetas: [0, 0.5], replications: 50, seed: 9 });
   assert.deepEqual(a, b);
-  assert.deepEqual(simulateRefinement({ alpha: 1, theta: 0.6, rounds: 5, runs: 5, seed: 4 }), simulateRefinement({ alpha: 1, theta: 0.6, rounds: 5, runs: 5, seed: 4 }));
+  assert.deepEqual(
+    simulateRefinement({ alpha: 1, theta: 0.6, rounds: 5, runs: 5, seed: 4 }),
+    simulateRefinement({ alpha: 1, theta: 0.6, rounds: 5, runs: 5, seed: 4 }),
+  );
   assert.notDeepEqual(a, simulateGateSweep({ N: 10, alpha: 2, thetas: [0, 0.5], replications: 50, seed: 10 }));
 });
 

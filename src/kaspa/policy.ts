@@ -38,20 +38,20 @@ export interface TxOutput {
 
 export interface CosignRequest {
   network: Network;
-  specSha256: string;            // the spec the escrow script is bound to
+  specSha256: string; // the spec the escrow script is bound to
   cosignWith: "contractor" | "client";
   outputs: TxOutput[];
-  contractorAddress: string;     // agreed payout address
-  clientAddress?: string;        // agreed refund / change address
+  contractorAddress: string; // agreed payout address
+  clientAddress?: string; // agreed refund / change address
   proof?: { valid: boolean; specSha256: string };
-  disputeResolutionId?: string;  // required for client + verifier
+  disputeResolutionId?: string; // required for client + verifier
 }
 
 export interface CosignPolicy {
   operatorAddresses?: Iterable<string>; // verifier / Stimuli addresses: never paid from escrow
   denylist?: ReadonlySet<string>;
   allowMainnet?: boolean;
-  gates?: LegalGates;                   // defaults to LEGAL_GATES (mainnet locked)
+  gates?: LegalGates; // defaults to LEGAL_GATES (mainnet locked)
 }
 
 export interface CosignDecision {
@@ -70,7 +70,8 @@ function checkAddress(a: string, network: Network, label: string, reasons: strin
 
 export function verifierCosignDecision(req: CosignRequest, policy: CosignPolicy = {}): CosignDecision {
   const reasons: string[] = [];
-  if (req.network === "kaspa-mainnet" && !mainnetAllowed(policy.allowMainnet, policy.gates)) reasons.push("mainnet co-signing is disabled (testnet-only until legal review)");
+  if (req.network === "kaspa-mainnet" && !mainnetAllowed(policy.allowMainnet, policy.gates))
+    reasons.push("mainnet co-signing is disabled (testnet-only until legal review)");
   if (!/^[0-9a-f]{64}$/.test(req.specSha256)) reasons.push("specSha256 must be 64 lowercase hex chars");
   if (req.outputs.length === 0) reasons.push("transaction has no outputs");
 
@@ -86,7 +87,8 @@ export function verifierCosignDecision(req: CosignRequest, policy: CosignPolicy 
     if (o.amountSompi <= 0n) reasons.push(`output ${i} amount must be positive`);
     const a = normalizeAddress(o.address);
     if (operators.has(a)) reasons.push(`output ${i} pays an operator address; fees are never taken from escrow`);
-    else if (a !== contractor && a !== client) reasons.push(`output ${i} pays ${o.address}, which is neither the agreed contractor nor client address`);
+    else if (a !== contractor && a !== client)
+      reasons.push(`output ${i} pays ${o.address}, which is neither the agreed contractor nor client address`);
   }
 
   if (policy.denylist) {
@@ -97,10 +99,13 @@ export function verifierCosignDecision(req: CosignRequest, policy: CosignPolicy 
   if (req.cosignWith === "contractor") {
     if (!req.proof?.valid) reasons.push("contractor release needs a valid milestone proof");
     else if (req.proof.specSha256 !== req.specSha256) reasons.push("proof is for a different spec than the escrow is bound to");
-    if (!req.outputs.some((o) => normalizeAddress(o.address) === contractor)) reasons.push("contractor release must pay the contractor address");
+    if (!req.outputs.some((o) => normalizeAddress(o.address) === contractor))
+      reasons.push("contractor release must pay the contractor address");
   } else if (req.cosignWith === "client") {
     if (!req.disputeResolutionId?.trim()) {
-      reasons.push("client + verifier release needs a written dispute resolution signed by both parties; otherwise the client uses the timelocked refund");
+      reasons.push(
+        "client + verifier release needs a written dispute resolution signed by both parties; otherwise the client uses the timelocked refund",
+      );
     }
   } else {
     reasons.push("cosignWith must be contractor or client");
