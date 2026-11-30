@@ -27,6 +27,25 @@ this can only add false positives, never miss a listed address.
 - `stimulian sdn-status` prints the list's publish date and age.
 - `cosign-check` warns when the list is more than 7 days old and **refuses to
   allow a co-signature when it is more than 30 days old**.
+- `npm run sdn:check` prints the age, the first day `cosign-check` will refuse,
+  and the address count, and exits 1 within 7 days of that day.
+
+## Who refreshes it, and how often
+
+- **Who:** the verifier operator runs `npm run sdn:update`: today that is the
+  repository owner (Adrian Mowrey), or a maintainer with push access he
+  delegates it to. Whoever holds the verifier key for a co-signing session is
+  responsible for the list being current before they co-sign.
+- **How often:** weekly (Mondays) while anyone is co-signing, always before a
+  co-signing session, and whenever OFAC's recent actions page shows an SDN
+  update that adds digital currency addresses.
+- **Reminder:** the `sdn-freshness` workflow (`.github/workflows/sdn-freshness.yml`)
+  runs every Monday at 14:00 UTC and can be started by hand (Actions → sdn-freshness
+  → Run workflow). It runs `npm run sdn:check` (`scripts/check-sdn-freshness.ts`)
+  and **fails** when `cosign-check` would refuse within 7 days (list 24 or more
+  days old) or when the list holds fewer than 500 addresses or its count does not
+  match; GitHub emails the repository owner about the failed run. It reads only the
+  bundled file and never downloads from OFAC; the refresh itself stays manual.
 
 ## Refresh procedure (manual)
 
