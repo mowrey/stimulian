@@ -96,22 +96,22 @@ matters ([aspectron.org](https://aspectron.org/en/projects/kaspa-wasm.html)).
 - **Legal review** of the escrow flow (money transmission) with counsel, as in
   [compliance.md](../compliance.md). Not done.
 - **Address decoding findings from the new fuzz work**:
-  - Fixed in PR #PRNUM: `decodeAddress` now rejects non-canonical padding (unused
+  - Fixed in PR #24: `decodeAddress` now rejects non-canonical padding (unused
     padding bits set, or an extra 5-bit group), so each payload has exactly one
     string form. This is stricter than rusty-kaspa, whose `conv5to8` drops the
     padding bits without checking them
     ([crypto/addresses/src/bech32.rs](https://github.com/kaspanet/rusty-kaspa/blob/68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1/crypto/addresses/src/bech32.rs#L80-L99)).
-  - Fixed in PR #PRNUM: `decodeAddress` no longer lowercases its input. Like
+  - Fixed in PR #24: `decodeAddress` no longer lowercases its input. Like
     rusty-kaspa, it accepts lowercase only and rejects mixed-case and
     all-uppercase addresses (rusty-kaspa matches the prefix exactly and its
     `REV_CHARSET` maps only lowercase characters:
-    [lib.rs](https://github.com/kaspanet/rusty-kaspa/blob/68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1/crypto/addresses/src/lib.rs#L117-L132),
+    [lib.rs](https://github.com/kaspanet/rusty-kaspa/blob/68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1/crypto/addresses/src/lib.rs#L117-L133),
     [bech32.rs](https://github.com/kaspanet/rusty-kaspa/blob/68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1/crypto/addresses/src/bech32.rs#L6-L12)).
     It also splits on the first `:` only, as rusty-kaspa's `split_once` does,
     so text after a second `:` is no longer silently dropped.
   - `decodeAddress` does not check the prefix against an expected network; each
     caller must.
-- **`disassemble` on truncated scripts**: fixed in PR #PRNUM. A `OP_PUSHDATA1`,
+- **`disassemble` on truncated scripts**: fixed in PR #24. A `OP_PUSHDATA1`,
   `OP_PUSHDATA2` or `OP_PUSHDATA4` whose length field is cut off by the end of
   the script now throws `malformed push` instead of printing a bare opcode or an
   empty push.
@@ -178,7 +178,7 @@ case).
   `subarray` views, digest length is part of the parameter block.
 - **Address:** encode → decode round trip for every version and prefix;
   all-uppercase and mixed case rejected, non-canonical padding rejected (PR
-  #PRNUM); every single-character substitution and a changed prefix
+  #24); every single-character substitution and a changed prefix
   rejected; wrong payload length refused; random strings either throw a plain
   `Error` or decode to something that re-encodes to the same string.
 - **Script:** pushes use the smallest canonical opcode at every size boundary
