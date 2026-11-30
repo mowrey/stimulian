@@ -111,8 +111,57 @@ test("property: address encode/decode round-trips for every version and prefix",
     assert.ok(a.startsWith(prefix + ":"));
     assert.match(a.slice(prefix.length + 1), new RegExp(`^[${CHARSET}]+$`));
     assert.deepEqual(decodeAddress(a), { prefix, version, payload });
-    // Decoding accepts an all-uppercase address (bech32 is case-insensitive).
-    assert.deepEqual(decodeAddress(a.toUpperCase()), { prefix, version, payload });
+    // Like rusty-kaspa, decoding is lowercase-only: all-uppercase is rejected.
+    assert.throws(() => decodeAddress(a.toUpperCase()), /must be lowercase/);
+  });
+});
+
+test("property: an address with any character uppercased (mixed case) is rejected", () => {
+  forAll("address mixed case", (r) => {
+    const prefix = r.pick(PREFIXES);
+    const [version, len] = r.pick(VERSIONS);
+    const a = encodeAddress(prefix, version, r.bytes(len));
+    // Pick a letter (digits have no case) in the prefix or the body.
+    const letters = [...a].flatMap((c, i) => (/[a-z]/.test(c) ? [i] : []));
+    const pos = r.pick(letters);
+    const mixed = a.slice(0, pos) + a[pos].toUpperCase() + a.slice(pos + 1);
+    assert.throws(() => decodeAddress(mixed), /must be lowercase/);
+  });
+});
+
+// Independent BCH checksum (cashaddr polymod, as in rusty-kaspa bech32.rs) so
+// the tests can build strings with a valid checksum but non-canonical padding.
+function withChecksum(prefix: string, payload5: number[]): string {
+  let c = 1n;
+  for (const d of [...[...prefix].map((ch) => ch.charCodeAt(0) & 0x1f), 0, ...payload5, 0, 0, 0, 0, 0, 0, 0, 0]) {
+    const c0 = c >> 35n;
+    c = ((c & 0x07ffffffffn) << 5n) ^ BigInt(d);
+    if (c0 & 0x01n) c ^= 0x98f2bc8e61n;
+    if (c0 & 0x02n) c ^= 0x79b76d99e2n;
+    if (c0 & 0x04n) c ^= 0xf33e5fb3c4n;
+    if (c0 & 0x08n) c ^= 0xae2eabe2a8n;
+    if (c0 & 0x10n) c ^= 0x1e4f43e470n;
+  }
+  c ^= 1n;
+  const cs5 = Array.from({ length: 8 }, (_, i) => Number((c >> BigInt((7 - i) * 5)) & 31n));
+  return prefix + ":" + [...payload5, ...cs5].map((d) => CHARSET[d]).join("");
+}
+
+test("property: non-canonical padding (non-zero padding bits or an extra group) is rejected", () => {
+  forAll("address padding", (r) => {
+    const prefix = r.pick(PREFIXES);
+    const [version, len] = r.pick(VERSIONS);
+    const a = encodeAddress(prefix, version, r.bytes(len));
+    const p5 = [...a.slice(prefix.length + 1, -8)].map((ch) => CHARSET.indexOf(ch));
+    assert.equal(withChecksum(prefix, p5), a, "reference checksum agrees with encodeAddress");
+    const padBits = (p5.length * 5) % 8; // 1 bit for version + 32 bytes, 3 bits for version + 33 bytes
+    assert.ok(padBits > 0);
+    const withPad = [...p5];
+    withPad[withPad.length - 1] |= r.int(1, (1 << padBits) - 1);
+    assert.throws(() => decodeAddress(withChecksum(prefix, withPad)), /padding bits are not zero/);
+    // One more group: either leftover bits that are not padding, or (version 1,
+    // where 56 groups are exactly 35 bytes) a payload one byte too long.
+    assert.throws(() => decodeAddress(withChecksum(prefix, [...p5, r.int(0, 31)])), /non-canonical address|payload length/);
   });
 });
 
@@ -146,8 +195,9 @@ test("fuzz: decodeAddress on random strings only ever throws a plain Error", () 
     const s = r.pick(PREFIXES) + ":" + Array.from({ length: r.int(0, 70) }, () => alphabet[r.int(0, alphabet.length - 1)]).join("");
     try {
       const d = decodeAddress(s);
-      // Anything accepted must re-encode to the same (lowercased) string.
-      assert.equal(encodeAddress(d.prefix, d.version, d.payload), s.toLowerCase());
+      // Anything accepted must re-encode to exactly the same string: lowercase
+      // only and canonical padding, so each payload has one string form.
+      assert.equal(encodeAddress(d.prefix, d.version, d.payload), s);
     } catch (err) {
       assert.ok(err instanceof Error && !(err instanceof TypeError) && !(err instanceof RangeError), String(err));
     }
@@ -219,6 +269,19 @@ test("fuzz: disassemble on random bytes returns text or throws a plain Error", (
     } catch (err) {
       assert.ok(err instanceof Error && /malformed push/.test(err.message), String(err));
     }
+  });
+});
+
+test("property: disassemble throws on any script cut inside a push, never prints a partial push", () => {
+  forAll("disassemble truncation", (r) => {
+    const data = r.bytes(r.pick([2, 32, 76, 300, 70_000]));
+    const push = new ScriptBuilder().addData(data).build();
+    const head = new ScriptBuilder().addOp(OP.OP_DROP).build();
+    const script = Uint8Array.from([...head, ...push]);
+    // Cut anywhere after the push opcode and before its last byte.
+    const cut = r.int(head.length + 1, script.length - 1);
+    assert.throws(() => disassemble(script.subarray(0, cut)), /malformed push/);
+    assert.equal(disassemble(script), `OP_DROP ${hex.to(data)}`);
   });
 });
 

@@ -83,6 +83,10 @@ export function disassemble(script: Uint8Array): string {
   for (let i = 0; i < script.length;) {
     const op = script[i++];
     let len = -1;
+    // A PUSHDATA length field cut off by the end of the script is malformed,
+    // not a bare opcode or an empty push.
+    const width = op === OP.OP_PUSHDATA1 ? 1 : op === OP.OP_PUSHDATA2 ? 2 : op === OP.OP_PUSHDATA4 ? 4 : 0;
+    if (i + width > script.length) throw new Error("malformed push: truncated length");
     if (op >= 0x01 && op <= 0x4b) len = op;
     else if (op === OP.OP_PUSHDATA1) len = script[i++];
     else if (op === OP.OP_PUSHDATA2) {
