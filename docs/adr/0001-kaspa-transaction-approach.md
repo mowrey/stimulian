@@ -75,7 +75,13 @@ matters ([aspectron.org](https://aspectron.org/en/projects/kaspa-wasm.html)).
 - A future PR adds the SDK as a pinned dependency for the transaction step only:
   an exact release from the rusty-kaspa GitHub releases (or a source build), with
   its checksum recorded, a version matching the node we test against, and
-  updates only in reviewed PRs. Not added in this PR.
+  updates only in reviewed PRs. Done in the issue #17 PR: rusty-kaspa
+  **v2.1.0** (`kaspa-wasm32-sdk-v2.1.0.zip`, SHA-256
+  `ba674e109ff5dd8bedc4dc2ee8a5ecdf4b600b1178a541d77888ec58310b6124`), fetched
+  and verified by `npm run sdk:fetch`, per-file hashes in `src/kaspa/sdk.ts`,
+  re-checked on every load. Public testnet-10 nodes ran kaspad 2.1.0 on
+  2026-11-30. The SDK is not committed (about 12 MB of WASM); `vendor/` is
+  gitignored.
 - Two implementations of address and script encoding exist (ours and the SDK's).
   The cross-check tests below are what keep them from drifting; if they ever
   disagree, the SDK/rusty-kaspa result wins until the difference is understood.
@@ -192,7 +198,21 @@ case).
   and mainnet is refused under the repository's own gates.
 - **Gates:** `LEGAL_GATES` is frozen and both flags are `false`.
 
-### Next (when the SDK is added, separate PR): SDK cross-checks
+### SDK cross-checks (done in the issue #17 PR: `test/kaspa-sdk.test.ts`)
+
+Items 1-4 below are implemented and run in CI against the pinned SDK, offline.
+Results: our addresses (versions 0/1/8, every prefix), P2SH script public keys,
+data pushes at every size boundary, lock times, and the escrow redeem script are
+byte-identical to the SDK's. The SDK, like our decoder, rejects all-uppercase,
+mixed-case and bad-checksum addresses; it does so with a WASM panic
+("unreachable"), so untrusted address strings always go through our decoder
+first. Item 4 is limited: the SDK exposes no script engine, and its Schnorr
+signatures are randomized, so offline tests check structure, fees and key
+handling, and the script engine check is the testnet run
+([testnet-runbook.md](../testnet-runbook.md)). Item 5 (an independent BLAKE2b)
+is still open; BLAKE2b is cross-checked indirectly through the P2SH hashes.
+
+Original plan:
 
 Run offline against the pinned SDK, no network:
 

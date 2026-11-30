@@ -9,10 +9,19 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: npm ci
+      # Pinned Kaspa WASM SDK (ADR 0001). The fetch script and the loader both
+      # check SHA-256 hashes, so a cached copy is re-verified, never trusted.
+      - uses: actions/cache@v4
+        with:
+          path: vendor/kaspa-wasm-sdk
+          key: kaspa-wasm-sdk-${{ hashFiles('src/kaspa/sdk.ts') }}
+      - run: npm run sdk:fetch
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run format:check
       - run: npm run test:coverage
+        env:
+          STIMULI_REQUIRE_SDK: "1"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -1,6 +1,8 @@
 node_modules/
 coverage/
 dist/
+vendor/
+.stimuli-testnet/
 package-lock.json
 data/
 # Prose is reviewed by hand (math and tables in docs/); Prettier covers code, JSON and YAML.

@@ -1,0 +1,526 @@
+// Offline tests against the pinned official Kaspa WASM SDK (ADR 0001, issue #17).
+//
+// Two groups, no network access in either:
+//   1. Cross-checks: our hand-rolled address, script and escrow encodings equal
+//      what the SDK (rusty-kaspa) produces for the same inputs.
+//   2. Transactions: funding, release and refund built and signed with the SDK
+//      from fixed UTXO fixtures, checked for structure, fees, key handling,
+//      the verifier policy and the testnet-only guards.
+//
+// What these cannot prove offline: that a node's script engine accepts the
+// signatures (the SDK exposes no script engine, and Schnorr signatures are
+// randomized, so there are no fixed signature vectors). That is what the
+// testnet run in docs/testnet-runbook.md is for.
+//
+// The SDK is not committed; `npm run sdk:fetch` installs it (CI does). Without
+// it these tests are skipped locally, and fail when STIMULI_REQUIRE_SDK=1 (CI).
+//
+// Keys: derived at run time from SHA-256 of fixed labels. They are public,
+// test-only and worthless; never send coins to their addresses.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { encodeAddress, PREFIX, VERSION } from "../src/kaspa/address.ts";
+import { blake2b } from "../src/kaspa/blake2b.ts";
+import { buildEscrow, buildRedeemScript, refundSignatureScript, releaseSignatureScript, type EscrowParams } from "../src/kaspa/escrow.ts";
+import { disassemble, hex, OP, ScriptBuilder } from "../src/kaspa/script.ts";
+import { loadKaspaSdk, SDK_PIN, sdkDir, sdkInstalled, verifySdkFiles, type KaspaSdk } from "../src/kaspa/sdk.ts";
+import {
+  assertTestnetAddress,
+  buildFundingTransaction,
+  buildRefundTransaction,
+  buildReleaseTransaction,
+  ESCROW_SIG_OP_COUNT,
+  estimateSpendFee,
+  finalizeRefund,
+  finalizeRelease,
+  MAX_SEQUENCE,
+  sdkNetworkId,
+  signEscrowInput,
+  signFundingTransaction,
+  transactionPayments,
+  verifierCosign,
+  type EscrowUtxo,
+  type P2pkUtxo,
+  type SpendRequest,
+} from "../src/kaspa/transactions.ts";
+
+const installed = sdkInstalled();
+if (!installed && process.env.STIMULI_REQUIRE_SDK === "1") {
+  throw new Error(`Kaspa WASM SDK v${SDK_PIN.version} is required (STIMULI_REQUIRE_SDK=1) but not installed; run \`npm run sdk:fetch\``);
+}
+const skip = installed ? false : "Kaspa WASM SDK not installed (npm run sdk:fetch)";
+const sdk = (): KaspaSdk => loadKaspaSdk();
+
+// Seeded PRNG (same mulberry32 as test/kaspa-property.test.ts).
+function prng(seed: number) {
+  let a = seed >>> 0;
+  const next = () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const int = (lo: number, hi: number) => lo + Math.floor(next() * (hi - lo + 1));
+  const bytes = (n: number) => Uint8Array.from({ length: n }, () => int(0, 255));
+  return { int, bytes };
+}
+const SEED = Number(process.env.STIMULI_PROPERTY_SEED ?? 0x5717_0017) >>> 0;
+const RUNS = Number(process.env.STIMULI_PROPERTY_RUNS ?? 100);
+
+const testKey = (label: string): string => createHash("sha256").update(`stimuli-test-only:${label}`).digest("hex");
+const NET = "kaspa-testnet-10" as const;
+const SPEC = createHash("sha256").update("issue-17 fixture spec").digest("hex");
+const LOCK = 637_200_000n; // DAA score
+
+function parties(k: KaspaSdk) {
+  const client = new k.PrivateKey(testKey("client"));
+  const contractor = new k.PrivateKey(testKey("contractor"));
+  const verifier = new k.PrivateKey(testKey("verifier"));
+  const params: EscrowParams = {
+    specSha256: SPEC,
+    clientPubKey: client.toKeypair().xOnlyPublicKey,
+    contractorPubKey: contractor.toKeypair().xOnlyPublicKey,
+    verifierPubKey: verifier.toKeypair().xOnlyPublicKey,
+    refundLockTime: LOCK,
+    network: NET,
+  };
+  const escrow = buildEscrow(params);
+  return {
+    client,
+    contractor,
+    verifier,
+    params,
+    escrow,
+    clientAddress: client.toAddress("testnet-10").toString(),
+    contractorAddress: contractor.toAddress("testnet-10").toString(),
+    verifierAddress: verifier.toAddress("testnet-10").toString(),
+  };
+}
+
+const ESCROW_UTXO: EscrowUtxo = {
+  transactionId: "a1".repeat(32),
+  index: 0,
+  amountSompi: 10_000_000_000n, // 100 TKAS
+  blockDaaScore: 637_100_000n,
+};
+
+// ---------------------------------------------------------------- SDK pin
+
+test("SDK: pinned version loads and every file matches its recorded SHA-256", { skip }, () => {
+  verifySdkFiles();
+  assert.equal(sdk().version(), SDK_PIN.version);
+  assert.match(SDK_PIN.zipSha256, /^[0-9a-f]{64}$/);
+  assert.ok(SDK_PIN.url.endsWith(`/v${SDK_PIN.version}/${SDK_PIN.asset}`));
+});
+
+test("SDK: a tampered or missing file is refused before anything runs", { skip }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "kaspa-sdk-tamper-"));
+  try {
+    for (const f of Object.keys(SDK_PIN.files)) copyFileSync(join(sdkDir(), f), join(dir, f));
+    verifySdkFiles(dir); // intact copy passes
+    const js = readFileSync(join(dir, "kaspa.js"), "utf8");
+    writeFileSync(join(dir, "kaspa.js"), js + "\n// tampered\n");
+    assert.throws(() => loadKaspaSdk(dir), /kaspa\.js has SHA-256 .* refusing to load/);
+    rmSync(join(dir, "kaspa_bg.wasm"));
+    assert.throws(() => verifySdkFiles(dir, ["kaspa_bg.wasm"]), /missing/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------- cross-checks (ADR 0001 plan)
+
+const SDK_NETS: [string, string][] = [
+  ["kaspa", "mainnet"],
+  ["kaspatest", "testnet-10"],
+  ["kaspadev", "devnet"],
+  ["kaspasim", "simnet"],
+];
+
+test("cross-check: our addresses equal the SDK's for random payloads, versions 0/1/8, every prefix", { skip }, () => {
+  const k = sdk();
+  const r = prng(SEED);
+  for (let i = 0; i < RUNS; i++) {
+    const [prefix, net] = SDK_NETS[i % SDK_NETS.length];
+    const v = [VERSION.PubKey, VERSION.PubKeyECDSA, VERSION.ScriptHash][r.int(0, 2)];
+    const payload = r.bytes(v === VERSION.PubKeyECDSA ? 33 : 32);
+    const p = hex.to(payload);
+    // The SDK derives the address from a standard script public key on its own.
+    const script = v === VERSION.PubKey ? `20${p}ac` : v === VERSION.PubKeyECDSA ? `21${p}ab` : `aa20${p}87`;
+    const theirs = k.addressFromScriptPublicKey(new k.ScriptPublicKey(0, script), net)?.toString();
+    const ours = encodeAddress(prefix, v, payload);
+    assert.equal(ours, theirs, `seed ${SEED} case ${i}: version ${v} prefix ${prefix}`);
+    assert.equal(new k.Address(ours).toString(), ours, `SDK parses our address back, case ${i}`);
+  }
+});
+
+test("cross-check: P2SH script public key and address of random redeem scripts match the SDK", { skip }, () => {
+  const k = sdk();
+  const r = prng(SEED + 1);
+  for (let i = 0; i < RUNS; i++) {
+    const redeem = r.bytes(r.int(1, 300));
+    const ours = new ScriptBuilder().addOp(OP.OP_BLAKE2B).addData(blake2b(redeem, 32)).addOp(OP.OP_EQUAL).build();
+    const spk = k.payToScriptHashScript(redeem);
+    assert.equal(spk.version, 0);
+    assert.equal(spk.script, hex.to(ours), `seed ${SEED + 1} case ${i}`);
+    assert.equal(
+      k.addressFromScriptPublicKey(spk, "testnet-10")?.toString(),
+      encodeAddress(PREFIX[NET], VERSION.ScriptHash, blake2b(redeem, 32)),
+    );
+  }
+});
+
+test("cross-check: data pushes at every size boundary and lock times match the SDK ScriptBuilder", { skip }, () => {
+  const k = sdk();
+  const r = prng(SEED + 2);
+  const sizes = [0, 1, 2, 74, 75, 76, 254, 255, 256, 520];
+  for (const n of sizes) {
+    for (const fill of [0x00, 0x01, 0x10, 0x81, 0xff]) {
+      const data = new Uint8Array(n).fill(fill);
+      assert.equal(new ScriptBuilder().addData(data).build().length > 0, true);
+      assert.equal(hex.to(new ScriptBuilder().addData(data).build()), new k.ScriptBuilder().addData(data).drain(), `push ${n}x${fill}`);
+    }
+  }
+  for (let i = 0; i < RUNS; i++) {
+    const n = r.int(0, 600);
+    const data = r.bytes(n);
+    if (n > 520) continue; // above the script element limit the SDK leaves the script unchanged
+    assert.equal(
+      hex.to(new ScriptBuilder().addData(data).build()),
+      new k.ScriptBuilder().addData(data).drain(),
+      `seed ${SEED + 2} case ${i}`,
+    );
+  }
+  const locks = [1n, 16n, 17n, 255n, 256n, 65_535n, 637_200_000n, 499_999_999_999n, 500_000_000_000n, 1_800_000_000_000n, (1n << 62n) - 1n];
+  for (let i = 0; i < RUNS; i++) locks.push(BigInt(r.int(1, 0x7fffffff)) * BigInt(r.int(1, 0xffff)));
+  for (const t of locks) {
+    assert.equal(hex.to(new ScriptBuilder().addLockTime(t).build()), new k.ScriptBuilder().addLockTime(t).drain(), `lock time ${t}`);
+  }
+});
+
+test("cross-check: the escrow redeem script rebuilt with the SDK ScriptBuilder is byte-identical", { skip }, () => {
+  const k = sdk();
+  const { params, escrow } = parties(k);
+  const O = k.Opcodes;
+  // prettier-ignore
+  const theirs = new k.ScriptBuilder()
+    .addData(params.specSha256).addOp(O.OpDrop)
+    .addOp(O.OpIf)
+      .addI64(2n).addData(params.clientPubKey).addData(params.contractorPubKey).addData(params.verifierPubKey).addI64(3n).addOp(O.OpCheckMultiSig)
+    .addOp(O.OpElse)
+      .addLockTime(params.refundLockTime).addOp(O.OpCheckLockTimeVerify).addData(params.clientPubKey).addOp(O.OpCheckSig)
+    .addOp(O.OpEndIf)
+    .drain();
+  assert.equal(hex.to(buildRedeemScript(params)), theirs);
+  assert.equal(escrow.redeemScript, theirs);
+  assert.equal(k.payToScriptHashScript(theirs).script, escrow.scriptPublicKey);
+  assert.equal(k.addressFromScriptPublicKey(k.payToScriptHashScript(theirs), "testnet-10")?.toString(), escrow.address);
+  // Kaspa counts 3 sig ops for OP_3 OP_CHECKMULTISIG and 1 for OP_CHECKSIG.
+  const asm = disassemble(hex.from(theirs));
+  assert.match(asm, /OP_3 OP_CHECKMULTISIG/);
+  assert.equal(asm.match(/OP_CHECKSIG\b/g)?.length, 1);
+  assert.equal(ESCROW_SIG_OP_COUNT, 3 + 1);
+});
+
+test("cross-check: the SDK's key derivation gives the x-only keys and P2PK addresses we expect", { skip }, () => {
+  const k = sdk();
+  const { client, clientAddress } = parties(k);
+  const xonly = client.toKeypair().xOnlyPublicKey;
+  assert.match(xonly, /^[0-9a-f]{64}$/);
+  assert.equal(clientAddress, encodeAddress("kaspatest", VERSION.PubKey, hex.from(xonly)));
+  assert.equal(k.payToAddressScript(clientAddress).script, `20${xonly}ac`);
+});
+
+// ---------------------------------------------------------------- funding
+
+function clientUtxos(address: string): P2pkUtxo[] {
+  return [
+    { address, transactionId: "c1".repeat(32), index: 1, amountSompi: 6_000_000_000n, blockDaaScore: 637_000_000n },
+    { address, transactionId: "c2".repeat(32), index: 0, amountSompi: 5_000_000_000n, blockDaaScore: 637_000_100n },
+  ];
+}
+
+test("funding: pays the exact escrow script, returns change, pays the SDK's minimum fee, signs every input", { skip }, () => {
+  const k = sdk();
+  const { client, params, escrow, clientAddress } = parties(k);
+  const amount = 10_000_000_000n;
+  const { tx, feeSompi } = buildFundingTransaction(k, {
+    escrow,
+    params,
+    amountSompi: amount,
+    utxos: clientUtxos(clientAddress),
+    changeAddress: clientAddress,
+  });
+  assert.equal(tx.outputs[0].value, amount);
+  assert.equal(tx.outputs[0].scriptPublicKey.script, escrow.scriptPublicKey);
+  assert.equal(tx.outputs[1].scriptPublicKey.script, k.payToAddressScript(clientAddress).script);
+  assert.equal(tx.outputs[1].value, 11_000_000_000n - amount - feeSompi);
+  assert.ok(feeSompi > 0n);
+  assert.deepEqual(
+    transactionPayments(k, NET, tx).map((p) => p.address),
+    [escrow.address, clientAddress],
+  );
+  const idBefore = tx.id;
+  const signed = signFundingTransaction(k, tx, [client]);
+  assert.equal(signed.id, idBefore, "signature scripts are not part of the Kaspa transaction id");
+  for (const input of signed.inputs) {
+    assert.match(input.signatureScript ?? "", /^41[0-9a-f]{128}01$/, "OP_DATA_65 <64-byte Schnorr sig> SIGHASH_ALL");
+    assert.equal(input.sigOpCount, 1);
+  }
+  // The fee we paid covers the SDK's requirement for the signed transaction.
+  const need = k.calculateTransactionFee("testnet-10", signed);
+  assert.ok(need !== undefined && feeSompi >= need, `paid ${feeSompi}, SDK needs ${need}`);
+});
+
+test("funding: refuses insufficient funds, a mainnet change address, and mainnet UTXOs", { skip }, () => {
+  const k = sdk();
+  const { params, escrow, clientAddress, client } = parties(k);
+  const utxos = clientUtxos(clientAddress);
+  assert.throws(
+    () => buildFundingTransaction(k, { escrow, params, amountSompi: 11_000_000_000n, utxos, changeAddress: clientAddress }),
+    /need .* \(amount \+ fee\)/,
+  );
+  const mainnetAddr = client.toAddress("mainnet").toString();
+  assert.throws(
+    () => buildFundingTransaction(k, { escrow, params, amountSompi: 1_000_000_000n, utxos, changeAddress: mainnetAddr }),
+    /not a testnet \(kaspatest:\) address/,
+  );
+  assert.throws(
+    () =>
+      buildFundingTransaction(k, {
+        escrow,
+        params,
+        amountSompi: 1_000_000_000n,
+        utxos: [{ ...utxos[0], address: mainnetAddr }],
+        changeAddress: clientAddress,
+      }),
+    /funding UTXO 0 .* not a testnet/,
+  );
+});
+
+// ---------------------------------------------------------------- release
+
+function releaseRequest(p: ReturnType<typeof parties>, k: KaspaSdk, to = p.contractorAddress): SpendRequest {
+  const probe: SpendRequest = {
+    escrow: p.escrow,
+    params: p.params,
+    utxo: ESCROW_UTXO,
+    outputs: [{ address: to, amountSompi: ESCROW_UTXO.amountSompi - 1_000_000n }],
+  };
+  const fee = estimateSpendFee(k, probe, "release");
+  return { ...probe, outputs: [{ address: to, amountSompi: ESCROW_UTXO.amountSompi - fee }] };
+}
+
+const PROOF = { valid: true, specSha256: SPEC };
+
+test("release: contractor + verifier co-sign; signature script is <sig_contractor> <sig_verifier> OP_1 <redeem>", { skip }, () => {
+  const k = sdk();
+  const p = parties(k);
+  const req = releaseRequest(p, k);
+  const { tx, feeSompi } = buildReleaseTransaction(k, req);
+  assert.equal(tx.lockTime, 0n);
+  assert.equal(tx.inputs.length, 1);
+  assert.equal(tx.inputs[0].sigOpCount, ESCROW_SIG_OP_COUNT);
+  assert.equal(tx.inputs[0].sequence, 0n);
+  assert.equal(tx.outputs[0].value + feeSompi, ESCROW_UTXO.amountSompi);
+  assert.deepEqual(transactionPayments(k, NET, tx), [{ address: p.contractorAddress, amountSompi: ESCROW_UTXO.amountSompi - feeSompi }]);
+
+  const sigContractor = signEscrowInput(k, tx, p.params, "contractor", p.contractor);
+  const sigVerifier = verifierCosign(k, tx, p.params, p.verifier, {
+    cosignWith: "contractor",
+    contractorAddress: p.contractorAddress,
+    clientAddress: p.clientAddress,
+    proof: PROOF,
+  });
+  for (const s of [sigContractor, sigVerifier]) assert.match(s, /^[0-9a-f]{128}01$/);
+  assert.notEqual(sigContractor, sigVerifier);
+
+  const id = tx.id;
+  finalizeRelease(tx, p.escrow, { verifier: sigVerifier, contractor: sigContractor });
+  assert.equal(tx.id, id);
+  const script = tx.inputs[0].signatureScript ?? "";
+  assert.equal(script, releaseSignatureScript(p.escrow.redeemScript, { contractor: sigContractor, verifier: sigVerifier }));
+  assert.equal(disassemble(hex.from(script)), `${sigContractor} ${sigVerifier} OP_1 ${p.escrow.redeemScript}`);
+  const need = k.calculateTransactionFee("testnet-10", tx);
+  assert.ok(need !== undefined && feeSompi >= need, `paid ${feeSompi}, SDK needs ${need} for the signed release`);
+});
+
+test("release: client + contractor can settle a dispute without the verifier", { skip }, () => {
+  const k = sdk();
+  const p = parties(k);
+  const half = ESCROW_UTXO.amountSompi / 2n;
+  const probe: SpendRequest = {
+    escrow: p.escrow,
+    params: p.params,
+    utxo: ESCROW_UTXO,
+    outputs: [
+      { address: p.contractorAddress, amountSompi: half },
+      { address: p.clientAddress, amountSompi: half - 1_000_000n },
+    ],
+  };
+  const fee = estimateSpendFee(k, probe, "release");
+  probe.outputs[1].amountSompi = half - fee;
+  const { tx } = buildReleaseTransaction(k, probe);
+  const sigs = {
+    client: signEscrowInput(k, tx, p.params, "client", p.client),
+    contractor: signEscrowInput(k, tx, p.params, "contractor", p.contractor),
+  };
+  finalizeRelease(tx, p.escrow, sigs);
+  assert.equal(
+    disassemble(hex.from(tx.inputs[0].signatureScript ?? "")),
+    `${sigs.client} ${sigs.contractor} OP_1 ${p.escrow.redeemScript}`,
+  );
+});
+
+test("release: the verifier refuses without a valid proof, or when an output pays anyone else", { skip }, () => {
+  const k = sdk();
+  const p = parties(k);
+  const { tx } = buildReleaseTransaction(k, releaseRequest(p, k));
+  const base = { cosignWith: "contractor" as const, contractorAddress: p.contractorAddress, clientAddress: p.clientAddress };
+  assert.throws(() => verifierCosign(k, tx, p.params, p.verifier, base), /needs a valid milestone proof/);
+  assert.throws(
+    () => verifierCosign(k, tx, p.params, p.verifier, { ...base, proof: { valid: true, specSha256: "0".repeat(64) } }),
+    /different spec/,
+  );
+  // A release to the verifier's own address: the policy reads the real outputs.
+  const { tx: toVerifier } = buildReleaseTransaction(k, releaseRequest(p, k, p.verifierAddress));
+  assert.throws(
+    () => verifierCosign(k, toVerifier, p.params, p.verifier, { ...base, proof: PROOF }, { operatorAddresses: [p.verifierAddress] }),
+    /operator address/,
+  );
+  assert.throws(
+    () => verifierCosign(k, toVerifier, p.params, p.verifier, { ...base, proof: PROOF }),
+    /neither the agreed contractor nor client/,
+  );
+});
+
+test("release: keys must match the party, fees must cover the SDK minimum, outputs cannot exceed the escrow", { skip }, () => {
+  const k = sdk();
+  const p = parties(k);
+  const { tx } = buildReleaseTransaction(k, releaseRequest(p, k));
+  assert.throws(() => signEscrowInput(k, tx, p.params, "contractor", p.verifier), /does not match the escrow's contractor/);
+  assert.throws(() => signEscrowInput(k, tx, p.params, "verifier", new k.PrivateKey(testKey("stranger"))), /does not match/);
+  assert.throws(
+    () =>
+      buildReleaseTransaction(k, {
+        escrow: p.escrow,
+        params: p.params,
+        utxo: ESCROW_UTXO,
+        outputs: [{ address: p.contractorAddress, amountSompi: ESCROW_UTXO.amountSompi }],
+      }),
+    /fee too low/,
+  );
+  assert.throws(
+    () =>
+      buildReleaseTransaction(k, {
+        escrow: p.escrow,
+        params: p.params,
+        utxo: ESCROW_UTXO,
+        outputs: [{ address: p.contractorAddress, amountSompi: ESCROW_UTXO.amountSompi + 1n }],
+      }),
+    /more than the escrow UTXO holds/,
+  );
+  assert.throws(() => finalizeRelease(tx, p.escrow, { contractor: "00".repeat(65) }), /exactly two signatures/);
+  // Escrow params that do not produce this escrow are refused.
+  assert.throws(
+    () => buildReleaseTransaction(k, { ...releaseRequest(p, k), params: { ...p.params, refundLockTime: LOCK + 1n } }),
+    /do not produce this escrow/,
+  );
+});
+
+// ---------------------------------------------------------------- refund
+
+function refundRequest(p: ReturnType<typeof parties>, k: KaspaSdk): SpendRequest {
+  const probe: SpendRequest = {
+    escrow: p.escrow,
+    params: p.params,
+    utxo: ESCROW_UTXO,
+    outputs: [{ address: p.clientAddress, amountSompi: ESCROW_UTXO.amountSompi - 1_000_000n }],
+  };
+  const fee = estimateSpendFee(k, probe, "refund");
+  return { ...probe, outputs: [{ address: p.clientAddress, amountSompi: ESCROW_UTXO.amountSompi - fee }] };
+}
+
+test("refund: lock time is the escrow's, input is not final, signature script is <sig_client> OP_0 <redeem>", { skip }, () => {
+  const k = sdk();
+  const p = parties(k);
+  const { tx, feeSompi } = buildRefundTransaction(k, refundRequest(p, k));
+  assert.equal(tx.lockTime, LOCK);
+  assert.notEqual(tx.inputs[0].sequence, MAX_SEQUENCE);
+  assert.equal(tx.inputs[0].sigOpCount, ESCROW_SIG_OP_COUNT);
+  const sig = signEscrowInput(k, tx, p.params, "client", p.client);
+  finalizeRefund(tx, p.escrow, sig);
+  assert.equal(tx.inputs[0].signatureScript, refundSignatureScript(p.escrow.redeemScript, sig));
+  assert.equal(disassemble(hex.from(tx.inputs[0].signatureScript ?? "")), `${sig} OP_0 ${p.escrow.redeemScript}`);
+  const need = k.calculateTransactionFee("testnet-10", tx);
+  assert.ok(need !== undefined && feeSompi >= need);
+  // A later lock time of the same unit is allowed (still satisfies CLTV).
+  assert.equal(buildRefundTransaction(k, refundRequest(p, k), LOCK + 10n).tx.lockTime, LOCK + 10n);
+});
+
+test("refund: an earlier lock time or a different lock-time unit is refused", { skip }, () => {
+  const k = sdk();
+  const p = parties(k);
+  assert.throws(() => buildRefundTransaction(k, refundRequest(p, k), LOCK - 1n), /before the escrow's/);
+  assert.throws(() => buildRefundTransaction(k, refundRequest(p, k), 1_900_000_000_000n), /same unit/);
+  const { tx } = buildRefundTransaction(k, refundRequest(p, k));
+  tx.inputs[0].sequence = MAX_SEQUENCE;
+  assert.throws(() => finalizeRefund(tx, p.escrow, "00".repeat(65)), /must not be final/);
+});
+
+// ---------------------------------------------------------------- testnet only
+
+test("testnet only: mainnet and non-testnet prefixes are refused everywhere", { skip }, () => {
+  const k = sdk();
+  const p = parties(k);
+  assert.throws(() => sdkNetworkId("kaspa-mainnet"), /testnet-only/);
+  assert.equal(sdkNetworkId("kaspa-testnet-10"), "testnet-10");
+  for (const net of ["mainnet", "devnet", "simnet"]) {
+    const a = p.contractor.toAddress(net).toString();
+    assert.throws(() => assertTestnetAddress(a), /not a testnet/, net);
+    assert.throws(
+      () => buildReleaseTransaction(k, { ...releaseRequest(p, k), outputs: [{ address: a, amountSompi: 1_000_000_000n }] }),
+      /not a testnet/,
+      net,
+    );
+  }
+  // Even an escrow built for mainnet under test-only "reviewed" gates cannot be spent here.
+  const reviewed = { mainnetLegalReviewComplete: true, feesAttorneySignoff: false };
+  const mainParams: EscrowParams = { ...p.params, network: "kaspa-mainnet", allowMainnet: true, gates: reviewed };
+  const mainEscrow = buildEscrow(mainParams);
+  assert.throws(
+    () =>
+      buildReleaseTransaction(k, {
+        escrow: mainEscrow,
+        params: mainParams,
+        utxo: ESCROW_UTXO,
+        outputs: [{ address: p.contractorAddress, amountSompi: 1n }],
+      }),
+    /testnet-only/,
+  );
+  assert.throws(
+    () => signEscrowInput(k, buildReleaseTransaction(k, releaseRequest(p, k)).tx, mainParams, "contractor", p.contractor),
+    /testnet-only/,
+  );
+});
+
+// Last on purpose: the SDK reports an invalid address with a WASM panic
+// ("unreachable"), so untrusted strings are always checked by our decoder first.
+test("cross-check: the SDK, like our decoder, rejects upper/mixed-case and bad-checksum addresses", { skip }, () => {
+  const k = sdk();
+  const { clientAddress } = parties(k);
+  const variants = [
+    clientAddress.toUpperCase(),
+    clientAddress.replace(":q", ":Q"),
+    clientAddress.slice(0, -1) + (clientAddress.endsWith("q") ? "p" : "q"),
+  ];
+  for (const v of variants) {
+    assert.throws(() => assertTestnetAddress(v), /not a valid Kaspa address/);
+    assert.throws(() => new k.Address(v));
+  }
+});

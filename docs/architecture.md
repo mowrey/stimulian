@@ -97,10 +97,23 @@ hand-rolled BLAKE2b, address and script code stays, is property-tested
 an independent outside review before any mainnet use. The ADR also holds the
 threat model and audit plan.
 
+**Transactions (testnet, issue #17):** `src/kaspa/transactions.ts` builds the
+funding, release (two-party co-signed) and CLTV refund transactions with the SDK,
+pinned to rusty-kaspa **v2.1.0** by checksum (`src/kaspa/sdk.ts`,
+`npm run sdk:fetch`). It refuses every non-testnet network id and address, checks
+at build time that the SDK's P2SH script and address for our redeem script equal
+ours, signs only with the party's own key, and lets the verifier co-sign only
+after its policy accepts the transaction's actual outputs. Offline tests
+(`test/kaspa-sdk.test.ts`) cross-check our encodings against the SDK and build
+and sign all three transactions from fixed UTXO fixtures. The live testnet run
+is scripted in [testnet-runbook.md](testnet-runbook.md); it has **not** been run
+yet because the testnet faucets need a person in a browser.
+
 Open items before any mainnet use:
-- Build and sign the funding, release and refund transactions with the SDK
-  (not started), add the SDK cross-check tests, and run the full flow on testnet.
-- Independent outside review of the hand-rolled crypto (ADR 0001).
+- Run the full fund → release and fund → refund flows on testnet-10
+  ([testnet-runbook.md](testnet-runbook.md)) and record the transaction IDs; add a
+  dispute settlement (client + contractor) run.
+- Independent outside review of the hand-rolled crypto and the SDK integration (ADR 0001).
 - Give the verifier a Schnorr (secp256k1) key; the Ed25519 proof key attests to it.
 - Legal review of the escrow flow (money transmission) with counsel.
 - Kaspa's newer introspection opcodes (KIP-10) could let the script itself
@@ -110,7 +123,8 @@ Open items before any mainnet use:
 
 1. ✅ Milestone verifier: spec, criteria, signed proofs, GitHub workflows.
 2. ✅ Kaspa escrow script and address builder.
-3. Testnet transactions: fund, release, refund via the Kaspa WASM SDK.
+3. Testnet transactions: fund, release, refund via the Kaspa WASM SDK. Builders,
+   SDK pin and offline tests done; live testnet run pending (runbook).
 4. Client/contractor onboarding: milestone spec builder, B2B agreement and IP
    assignment templates, contractor verification.
 5. Bot bounties: automated audits and test verification as operational credits.

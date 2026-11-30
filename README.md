@@ -24,7 +24,7 @@ node src/cli.ts prove  --spec milestone.json --repo-dir ../client-repo \
 node src/cli.ts verify-proof --proof proof.json --spec milestone.json --trusted-key <public key>
 ```
 
-Requires Node.js 22.18 or newer. No runtime dependencies. `npm test` runs the suite;
+Requires Node.js 22.18 or newer. No npm runtime dependencies. `npm test` runs the suite;
 `npm ci && npm run typecheck` runs the strict TypeScript check. `npm run lint` (ESLint with
 typescript-eslint) and `npm run format:check` (Prettier) run in CI too; `npm run format` fixes formatting.
 
@@ -33,6 +33,9 @@ To use it on a client project, copy `examples/workflows/` into the client repo's
 the verifier key as the `STIMULI_VERIFIER_KEY` secret.
 
 Build a milestone's Kaspa escrow address with `node src/cli.ts escrow` (testnet only; mainnet is refused).
+Funding, release and refund transactions are built and signed with the official Kaspa WASM SDK,
+pinned by checksum and fetched with `npm run sdk:fetch` (not committed; only the transaction code
+and its tests need it). The manual testnet-10 run is in [docs/testnet-runbook.md](docs/testnet-runbook.md).
 Before co-signing a release, a verifier runs `node src/cli.ts cosign-check` to apply its
 signing policy, including screening against OFAC's SDN address list bundled in `data/`
 (refresh with `npm run sdn:update`). See [docs/compliance.md](docs/compliance.md),
