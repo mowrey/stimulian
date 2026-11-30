@@ -4,3 +4,4 @@ node_modules/
 proof*.json
 !examples/*.json
 .env
+coverage/
