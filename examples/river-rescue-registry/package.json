@@ -1,0 +1,13 @@
+{
+  "name": "river-rescue-registry",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Example client delivery for the stimulian end-to-end example (made up, not a real project).",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.ts\""
+  }
+}

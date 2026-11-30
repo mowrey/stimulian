@@ -13,6 +13,9 @@ the testnet escrow builder, and the working paper's models.
 
 ## Milestone verifier
 
+To run the whole loop (hash-spec → check → prove → verify-proof) from this clone
+against a bundled example client repo, see [examples/README.md](examples/README.md).
+
 ```bash
 node src/cli.ts keygen --out verifier.pem          # prints the public key
 node src/cli.ts check  --spec examples/river-rescue-m1.json --repo-dir ../client-repo
