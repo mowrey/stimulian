@@ -46,6 +46,11 @@ function conv8to5(data: number[]): number[] {
   return out;
 }
 
+// Strict 5-bit -> 8-bit conversion. Leftover bits after the last full byte are
+// padding: there must be fewer than 5 of them and they must all be zero, so each
+// payload has exactly one string form. rusty-kaspa's conv5to8 drops the padding
+// without checking it (crypto/addresses/src/bech32.rs); we are deliberately
+// stricter here, which only ever refuses strings that no encoder produces.
 function conv5to8(data: number[]): number[] {
   const out: number[] = [];
   let buff = 0,
@@ -59,6 +64,8 @@ function conv5to8(data: number[]): number[] {
       buff &= (1 << bits) - 1;
     }
   }
+  if (bits >= 5) throw new Error("non-canonical address: extra 5-bit group in payload");
+  if (buff !== 0) throw new Error("non-canonical address: padding bits are not zero");
   return out;
 }
 
@@ -71,8 +78,17 @@ export function encodeAddress(prefix: string, version: number, payload: Uint8Arr
   return prefix + ":" + [...p5, ...conv8to5(csBytes)].map((d) => CHARSET[d]).join("");
 }
 
+// Decodes a Kaspa address. Like rusty-kaspa (crypto/addresses/src/lib.rs
+// `TryFrom<&str> for Address`, `TryFrom<&str> for Prefix`, and the lowercase-only
+// REV_CHARSET in crypto/addresses/src/bech32.rs), only lowercase is accepted:
+// all-uppercase and mixed-case strings are refused, and the prefix is everything
+// before the first ':'. Non-canonical padding is refused too (see conv5to8).
+// The caller still checks the prefix against the network it expects.
 export function decodeAddress(address: string): { prefix: string; version: number; payload: Uint8Array } {
-  const [prefix, body] = address.toLowerCase().split(":");
+  if (address !== address.toLowerCase()) throw new Error("Kaspa addresses must be lowercase");
+  const sep = address.indexOf(":");
+  const prefix = sep < 0 ? "" : address.slice(0, sep);
+  const body = sep < 0 ? "" : address.slice(sep + 1);
   if (!prefix || !body || body.length < 9) throw new Error("malformed Kaspa address");
   const v5 = [...body].map((ch) => {
     const i = CHARSET.indexOf(ch);
