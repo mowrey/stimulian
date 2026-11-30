@@ -1,0 +1,60 @@
+<?xml version="1.0" standalone="yes"?>
+<!-- Trimmed, synthetic sample in the shape of OFAC's SDN.XML export, for
+     tests of scripts/update-ofac-sdn.ts. Names, uids and addresses are made up. -->
+<sdnList xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/XML">
+  <publshInformation>
+    <Publish_Date>11/20/2026</Publish_Date>
+    <Record_Count>5</Record_Count>
+  </publshInformation>
+  <sdnEntry>
+    <uid>1001</uid>
+    <lastName>EXAMPLE SHIPPING &amp; TRADING LLC</lastName>
+    <sdnType>Entity</sdnType>
+    <programList><program>SDGT</program></programList>
+    <idList>
+      <id><uid>5001</uid><idType>Registration Number</idType><idNumber>REG-123</idNumber></id>
+    </idList>
+  </sdnEntry>
+  <sdnEntry>
+    <uid>1002</uid>
+    <firstName>Ivan</firstName>
+    <lastName>SAMPLE</lastName>
+    <sdnType>Individual</sdnType>
+    <programList><program>CYBER2</program></programList>
+    <idList>
+      <id><uid>5002</uid><idType>Digital Currency Address - XBT</idType><idNumber>1SampleXbtAddressAaaaaaaaaaaaaaaa</idNumber></id>
+      <id><uid>5003</uid><idType>Digital Currency Address - ETH</idType><idNumber>
+        0x00000000000000000000000000000000000000Ab
+      </idNumber></id>
+      <id><uid>5004</uid><idType>Digital Currency Address - XBT</idType><idNumber>1SampleXbtAddressAaaaaaaaaaaaaaaa</idNumber></id>
+      <id><uid>5005</uid><idType>Passport</idType><idNumber>P0000001</idNumber></id>
+      <id><uid>5006</uid><idType>Email Address</idType><idNumber>ivan@example.invalid</idNumber></id>
+    </idList>
+  </sdnEntry>
+  <sdnEntry>
+    <uid>1003</uid>
+    <lastName>SAMPLE EXCHANGE</lastName>
+    <sdnType>Entity</sdnType>
+    <programList><program>RUSSIA-EO14024</program></programList>
+    <idList>
+      <id><uid>5007</uid><idType>Digital Currency Address - TRX</idType><idNumber>TSampleTrxAddressBbbbbbbbbbbbbbbbb</idNumber></id>
+      <id><uid>5008</uid><idType>Digital Currency Address - USDT</idType><idNumber>TSampleTrxAddressBbbbbbbbbbbbbbbbb</idNumber></id>
+      <id><uid>5009</uid><idType>Digital Currency Address - XBT</idType><idNumber>1SampleXbtAddressAaaaaaaaaaaaaaaa</idNumber></id>
+      <id><uid>5010</uid><idType>Digital Currency Address - ETH</idType><idNumber></idNumber></id>
+    </idList>
+  </sdnEntry>
+  <sdnEntry>
+    <uid>1004</uid>
+    <lastName>KASPA SAMPLE</lastName>
+    <sdnType>Entity</sdnType>
+    <idList>
+      <id><uid>5011</uid><idType>Digital Currency Address - KAS</idType><idNumber>kaspa:qsampleaddress</idNumber></id>
+    </idList>
+  </sdnEntry>
+  <sdnEntry>
+    <uid>1005</uid>
+    <firstName>Maria</firstName>
+    <lastName>NOADDRESS</lastName>
+    <sdnType>Individual</sdnType>
+  </sdnEntry>
+</sdnList>
