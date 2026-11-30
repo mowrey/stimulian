@@ -30,7 +30,8 @@ const USAGE = `stimulian — Stimuli Network milestone verifier
   gate          --nodes <N> [--alpha 2] [--replications 3000] [--seed 1]      (theta sweep of one convergence step)
   refine        --alpha <rate> [--theta 0.6] [--rounds 40] [--runs 200] [--seed 1]   (recursive refinement)
 
-GITHUB_TOKEN is used for github_check criteria when set.`;
+GITHUB_TOKEN is used for github_check criteria when set; GITHUB_API_URL overrides the API base
+(set by GitHub Actions; defaults to https://api.github.com).`;
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -101,7 +102,7 @@ async function main(): Promise<number> {
       commit,
       repo: spec.repo,
       allowExec: values["allow-exec"]!,
-      github: { token: process.env.GITHUB_TOKEN },
+      github: { token: process.env.GITHUB_TOKEN, apiUrl: process.env.GITHUB_API_URL || undefined },
     });
     for (const r of results) console.error(`${r.passed ? "PASS" : "FAIL"}  ${r.id}  ${r.detail}`);
     const passed = results.every((r) => r.passed);
