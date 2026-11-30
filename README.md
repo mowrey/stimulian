@@ -22,7 +22,8 @@ node src/cli.ts verify-proof --proof proof.json --spec milestone.json --trusted-
 ```
 
 Requires Node.js 22.18 or newer. No runtime dependencies. `npm test` runs the suite;
-`npm ci && npm run typecheck` runs the strict TypeScript check.
+`npm ci && npm run typecheck` runs the strict TypeScript check. `npm run lint` (ESLint with
+typescript-eslint) and `npm run format:check` (Prettier) run in CI too; `npm run format` fixes formatting.
 
 To use it on a client project, copy `examples/workflows/` into the client repo's
 `.github/workflows/`, commit the agreed spec to `.stimuli/milestone.json`, and add

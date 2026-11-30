@@ -43,7 +43,11 @@ function importPublic(b64: string): KeyObject {
 }
 
 export function buildPayload(
-  spec: MilestoneSpec, commit: string, results: CriterionResult[], publicKey: string, now = new Date(),
+  spec: MilestoneSpec,
+  commit: string,
+  results: CriterionResult[],
+  publicKey: string,
+  now = new Date(),
   opts: { allowMainnet?: boolean; gates?: LegalGates } = {},
 ): ProofPayload {
   // The verifier does not sign proofs for mainnet payouts until legal review.
@@ -80,7 +84,10 @@ export function signProof(payload: ProofPayload, privatePem: string): MilestoneP
   };
 }
 
-export interface ProofCheck { valid: boolean; reasons: string[] }
+export interface ProofCheck {
+  valid: boolean;
+  reasons: string[];
+}
 
 // Everything a client, contractor, or escrow oracle must check before trusting a proof.
 export function verifyProof(proof: MilestoneProof, opts: { spec?: MilestoneSpec; trustedKeys?: string[] } = {}): ProofCheck {

@@ -31,10 +31,16 @@ function checksum(payload5: number[], prefix: string): bigint {
 
 function conv8to5(data: number[]): number[] {
   const out: number[] = [];
-  let buff = 0, bits = 0;
+  let buff = 0,
+    bits = 0;
   for (const c of data) {
-    buff = (buff << 8) | c; bits += 8;
-    while (bits >= 5) { bits -= 5; out.push((buff >> bits) & 31); buff &= (1 << bits) - 1; }
+    buff = (buff << 8) | c;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out.push((buff >> bits) & 31);
+      buff &= (1 << bits) - 1;
+    }
   }
   if (bits > 0) out.push((buff << (5 - bits)) & 31);
   return out;
@@ -42,10 +48,16 @@ function conv8to5(data: number[]): number[] {
 
 function conv5to8(data: number[]): number[] {
   const out: number[] = [];
-  let buff = 0, bits = 0;
+  let buff = 0,
+    bits = 0;
   for (const c of data) {
-    buff = (buff << 5) | c; bits += 5;
-    while (bits >= 8) { bits -= 8; out.push((buff >> bits) & 0xff); buff &= (1 << bits) - 1; }
+    buff = (buff << 5) | c;
+    bits += 5;
+    while (bits >= 8) {
+      bits -= 8;
+      out.push((buff >> bits) & 0xff);
+      buff &= (1 << bits) - 1;
+    }
   }
   return out;
 }

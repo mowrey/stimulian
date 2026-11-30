@@ -78,7 +78,9 @@ export async function checkCriterion(c: Criterion, ctx: CheckContext): Promise<C
           const files = statSync(root).isFile() ? [root] : [...walk(root)];
           for (const f of files) if (re.test(readFileSync(f, "utf8"))) hits.push(relative(ctx.repoDir, f));
         }
-        return hits.length ? out(false, `forbidden pattern found in ${hits.slice(0, 5).join(", ")}`) : out(true, "no forbidden pattern found");
+        return hits.length
+          ? out(false, `forbidden pattern found in ${hits.slice(0, 5).join(", ")}`)
+          : out(true, "no forbidden pattern found");
       }
       case "command": {
         if (!ctx.allowExec) return out(false, "command criteria run contractor code; refused without --allow-exec");

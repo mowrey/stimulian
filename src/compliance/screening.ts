@@ -46,9 +46,18 @@ export function parseDenylist(text: string): Set<string> {
     if (!Array.isArray(arr) || arr.some((x) => typeof x !== "string")) throw new Error("denylist JSON must be an array of strings");
     return new Set((arr as string[]).map(normalizeAddress).filter(Boolean));
   }
-  if (t.startsWith("{")) return new Set(parseSdnList(t).addresses.map((a) => normalizeAddress(a.address)).filter(Boolean));
+  if (t.startsWith("{"))
+    return new Set(
+      parseSdnList(t)
+        .addresses.map((a) => normalizeAddress(a.address))
+        .filter(Boolean),
+    );
   return new Set(
-    t.split(/\r?\n/).map((l) => l.replace(/#.*/, "")).map(normalizeAddress).filter(Boolean),
+    t
+      .split(/\r?\n/)
+      .map((l) => l.replace(/#.*/, ""))
+      .map(normalizeAddress)
+      .filter(Boolean),
   );
 }
 

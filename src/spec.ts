@@ -27,6 +27,7 @@ const TYPES = new Set(["file_exists", "file_contains", "forbid_pattern", "comman
 
 export function validateSpec(raw: unknown): MilestoneSpec {
   const errs: string[] = [];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- walks untrusted JSON before it is typed
   const s = raw as Record<string, any>;
   if (!s || typeof s !== "object") throw new Error("spec must be a JSON object");
   if (s.schema !== SPEC_SCHEMA) errs.push(`schema must be "${SPEC_SCHEMA}"`);
@@ -43,11 +44,19 @@ export function validateSpec(raw: unknown): MilestoneSpec {
     if (!c?.id) errs.push(`${at}.id is required`);
     else if (ids.has(c.id)) errs.push(`${at}.id "${c.id}" is duplicated`);
     else ids.add(c.id);
-    if (!TYPES.has(c?.type)) { errs.push(`${at}.type "${c?.type}" is unknown`); continue; }
+    if (!TYPES.has(c?.type)) {
+      errs.push(`${at}.type "${c?.type}" is unknown`);
+      continue;
+    }
     if ((c.type === "file_exists" || c.type === "file_contains") && !c.path) errs.push(`${at}.path is required`);
     if (c.type === "file_contains" || c.type === "forbid_pattern") {
       if (!c.pattern) errs.push(`${at}.pattern is required`);
-      else try { new RegExp(c.pattern); } catch { errs.push(`${at}.pattern is not a valid regex`); }
+      else
+        try {
+          new RegExp(c.pattern);
+        } catch {
+          errs.push(`${at}.pattern is not a valid regex`);
+        }
     }
     if (c.type === "command" && !c.run) errs.push(`${at}.run is required`);
     if (c.type === "github_check" && !c.name) errs.push(`${at}.name is required`);
