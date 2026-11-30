@@ -5,3 +5,9 @@ proof*.json
 !examples/*.json
 .env
 coverage/
+# Kaspa WASM SDK, fetched and checksum-verified by `npm run sdk:fetch` (ADR 0001)
+vendor/
+# Local testnet keys for the manual testnet run (docs/testnet-runbook.md); never commit
+.stimuli-testnet/
+dist/
+yarn.lock

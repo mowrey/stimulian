@@ -1,0 +1,442 @@
+// Manual Kaspa TESTNET-10 run of the escrow: fund -> release and fund -> refund.
+// See docs/testnet-runbook.md for the full walk-through. Testnet only: the
+// network is fixed to testnet-10 and every address is checked to be kaspatest:.
+//
+//   npm run testnet -- keys                        make 3 throwaway testnet keys (gitignored)
+//   npm run testnet -- status                      node, DAA score, client balance
+//   npm run testnet -- escrow --name <n> --spec <milestone.json> --lock-in <seconds>
+//   npm run testnet -- fund --name <n> --amount <TKAS>
+//   npm run testnet -- release --name <n> --proof <proof.json> --trusted-key <base64>
+//   npm run testnet -- settle --name <n> --to-contractor <TKAS>
+//                                                  dispute settlement: client + contractor sign, no verifier
+//   npm run testnet -- refund --name <n>           waits for the lock time, then refunds
+//   npm run testnet -- refund --name <n> --submit-early-for-negative-test
+//                                                  TESTNET ONLY: submits the refund before the lock time
+//                                                  and expects the node to reject it (exits 1 if accepted)
+//
+// Options: --rpc <wss://...> to use a specific testnet-10 node instead of the
+// public resolver. Keys come from STIMULI_TESTNET_{CLIENT,CONTRACTOR,VERIFIER}_KEY
+// or .stimuli-testnet/keys.json (created by `keys`, mode 0600, gitignored).
+// Never put a key that holds mainnet coins here.
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import { buildEscrow, checkRefundLockTime, type Escrow, type EscrowParams } from "../src/kaspa/escrow.ts";
+import { loadKaspaSdk, type KaspaSdk, type SdkPrivateKey, type SdkTransaction } from "../src/kaspa/sdk.ts";
+import {
+  assertTestnetAddress,
+  buildFundingTransaction,
+  buildRefundTransaction,
+  assertEarlyRefundNegativeTest,
+  buildDisputeSettlement,
+  buildReleaseTransaction,
+  estimateSpendFee,
+  finalizeRefund,
+  finalizeRelease,
+  signEscrowInput,
+  signFundingTransaction,
+  verifierCosign,
+  type EscrowUtxo,
+  type P2pkUtxo,
+  type SpendRequest,
+} from "../src/kaspa/transactions.ts";
+import { verifyProof, type MilestoneProof } from "../src/proof.ts";
+import { loadSpec, specHash } from "../src/spec.ts";
+import { loadBundledSdnList } from "../src/compliance/screening.ts";
+
+const NETWORK = "kaspa-testnet-10" as const;
+const NETWORK_ID = "testnet-10";
+const DIR = ".stimuli-testnet";
+const SOMPI_PER_KAS = 100_000_000n;
+const DAA_PER_SECOND = 10n;
+
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    name: { type: "string" },
+    spec: { type: "string" },
+    "lock-in": { type: "string" },
+    amount: { type: "string" },
+    proof: { type: "string" },
+    "trusted-key": { type: "string" },
+    rpc: { type: "string" },
+    "to-contractor": { type: "string" },
+    "submit-early-for-negative-test": { type: "boolean", default: false },
+  },
+});
+
+// Minimal typing of the SDK's RPC client (kaspa.d.ts v2.1.0).
+interface RpcUtxo {
+  readonly address?: { toString(): string };
+  readonly outpoint: { readonly transactionId: string; readonly index: number };
+  readonly amount: bigint;
+  readonly blockDaaScore: bigint;
+  readonly isCoinbase: boolean;
+}
+interface RpcClient {
+  readonly url: string;
+  connect(opts?: unknown): Promise<void>;
+  disconnect(): Promise<void>;
+  getServerInfo(): Promise<{ serverVersion: string; networkId: string; isSynced: boolean; hasUtxoIndex: boolean; virtualDaaScore: bigint }>;
+  getBlockDagInfo(): Promise<{ virtualDaaScore: bigint; network: string }>;
+  getUtxosByAddresses(addresses: string[]): Promise<{ entries: RpcUtxo[] }>;
+  submitTransaction(req: { transaction: SdkTransaction; allowOrphan?: boolean }): Promise<{ transactionId: string }>;
+}
+type RpcSdk = KaspaSdk & {
+  RpcClient: new (cfg: { url?: string; resolver?: unknown; networkId: string; encoding?: unknown }) => RpcClient;
+  Resolver: new () => unknown;
+  Encoding: { Borsh: unknown };
+};
+
+interface Keys {
+  client: string;
+  contractor: string;
+  verifier: string;
+}
+
+function loadKeys(): Keys {
+  const env = {
+    client: process.env.STIMULI_TESTNET_CLIENT_KEY,
+    contractor: process.env.STIMULI_TESTNET_CONTRACTOR_KEY,
+    verifier: process.env.STIMULI_TESTNET_VERIFIER_KEY,
+  };
+  const keys: Keys =
+    env.client && env.contractor && env.verifier ? (env as Keys) : (JSON.parse(readFileSync(join(DIR, "keys.json"), "utf8")) as Keys);
+  for (const [k, v] of Object.entries(keys)) if (!/^[0-9a-f]{64}$/.test(v)) throw new Error(`${k} key must be 64 lowercase hex chars`);
+  return keys;
+}
+
+interface State {
+  params: Omit<EscrowParams, "refundLockTime"> & { refundLockTime: string };
+  escrow: Escrow;
+  fundingTxId?: string;
+  releaseTxId?: string;
+  settleTxId?: string;
+  refundTxId?: string;
+  earlyRefundRejection?: { at: string; virtualDaaScore: string; lockTime: string; txId: string; node: string; error: string };
+}
+
+const statePath = (name: string) => join(DIR, `escrow-${name.replace(/[^a-z0-9-]/gi, "_")}.json`);
+const readState = (name: string): State => JSON.parse(readFileSync(statePath(name), "utf8")) as State;
+const writeState = (name: string, s: State) => writeFileSync(statePath(name), JSON.stringify(s, null, 2) + "\n");
+const paramsOf = (s: State): EscrowParams => ({ ...s.params, refundLockTime: BigInt(s.params.refundLockTime) });
+
+function need(name: string, v: string | undefined): string {
+  if (!v) throw new Error(`--${name} is required`);
+  return v;
+}
+
+async function connect(sdk: RpcSdk): Promise<RpcClient> {
+  const rpc = values.rpc
+    ? new sdk.RpcClient({ url: values.rpc, networkId: NETWORK_ID, encoding: sdk.Encoding.Borsh })
+    : new sdk.RpcClient({ resolver: new sdk.Resolver(), networkId: NETWORK_ID, encoding: sdk.Encoding.Borsh });
+  await rpc.connect({ timeoutDuration: 15000, blockAsyncConnect: true });
+  const info = await rpc.getServerInfo();
+  if (info.networkId !== NETWORK_ID) throw new Error(`node ${rpc.url} is on ${info.networkId}, not ${NETWORK_ID}; refusing`);
+  if (!info.isSynced) throw new Error(`node ${rpc.url} is not synced`);
+  if (!info.hasUtxoIndex) throw new Error(`node ${rpc.url} has no UTXO index`);
+  console.error(`connected to ${rpc.url} (kaspad ${info.serverVersion}, ${info.networkId}, DAA ${info.virtualDaaScore})`);
+  return rpc;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function waitForUtxo(rpc: RpcClient, address: string, txId: string, timeoutMs = 120_000): Promise<RpcUtxo> {
+  const start = Date.now();
+  for (;;) {
+    const { entries } = await rpc.getUtxosByAddresses([address]);
+    const hit = entries.find((e) => e.outpoint.transactionId === txId);
+    if (hit) return hit;
+    if (Date.now() - start > timeoutMs) throw new Error(`no UTXO from ${txId} at ${address} after ${timeoutMs / 1000}s`);
+    await sleep(2000);
+  }
+}
+
+function escrowUtxo(e: RpcUtxo): EscrowUtxo {
+  return { transactionId: e.outpoint.transactionId, index: e.outpoint.index, amountSompi: e.amount, blockDaaScore: e.blockDaaScore };
+}
+
+async function findEscrowUtxo(rpc: RpcClient, s: State): Promise<EscrowUtxo> {
+  if (!s.fundingTxId) throw new Error("escrow is not funded yet (run fund)");
+  return escrowUtxo(await waitForUtxo(rpc, s.escrow.address, s.fundingTxId));
+}
+
+async function main(): Promise<void> {
+  const cmd = positionals[0];
+  mkdirSync(DIR, { recursive: true, mode: 0o700 });
+
+  if (cmd === "keys") {
+    const path = join(DIR, "keys.json");
+    if (existsSync(path)) throw new Error(`${path} already exists; delete it first to make new keys`);
+    const keys: Keys = { client: "", contractor: "", verifier: "" };
+    for (const k of Object.keys(keys) as (keyof Keys)[]) keys[k] = randomBytes(32).toString("hex");
+    writeFileSync(path, JSON.stringify(keys, null, 2) + "\n", { mode: 0o600 });
+    console.error(`wrote throwaway TESTNET keys to ${path} (gitignored); never fund these with mainnet coins`);
+  }
+
+  const sdk = loadKaspaSdk() as RpcSdk;
+  const keys = loadKeys();
+  const priv: Record<keyof Keys, SdkPrivateKey> = {
+    client: new sdk.PrivateKey(keys.client),
+    contractor: new sdk.PrivateKey(keys.contractor),
+    verifier: new sdk.PrivateKey(keys.verifier),
+  };
+  const addr = (who: keyof Keys) => priv[who].toAddress(NETWORK_ID).toString();
+  for (const who of Object.keys(priv) as (keyof Keys)[]) assertTestnetAddress(addr(who), `${who} address`);
+
+  if (cmd === "keys") {
+    for (const who of Object.keys(priv) as (keyof Keys)[]) {
+      console.log(`${who.padEnd(10)} ${addr(who)}  x-only ${priv[who].toKeypair().xOnlyPublicKey}`);
+    }
+    console.log(`\nFund the client address from the testnet-10 faucet: ${addr("client")}`);
+    return;
+  }
+
+  if (cmd === "escrow") {
+    const name = need("name", values.name);
+    const spec = loadSpec(need("spec", values.spec));
+    if (spec.payout.network !== NETWORK) throw new Error(`spec payout network is ${spec.payout.network}; this run is ${NETWORK} only`);
+    const lockIn = BigInt(need("lock-in", values["lock-in"]));
+    if (lockIn <= 0n) throw new Error("--lock-in must be a positive number of seconds");
+    const rpc = await connect(sdk);
+    try {
+      const { virtualDaaScore } = await rpc.getBlockDagInfo();
+      const refundLockTime = virtualDaaScore + lockIn * DAA_PER_SECOND;
+      for (const w of checkRefundLockTime(refundLockTime, BigInt(Date.now()), virtualDaaScore)) console.error(`warning: ${w}`);
+      const params: EscrowParams = {
+        specSha256: specHash(spec),
+        clientPubKey: priv.client.toKeypair().xOnlyPublicKey,
+        contractorPubKey: priv.contractor.toKeypair().xOnlyPublicKey,
+        verifierPubKey: priv.verifier.toKeypair().xOnlyPublicKey,
+        refundLockTime,
+        network: NETWORK,
+      };
+      const escrow = buildEscrow(params);
+      writeState(name, { params: { ...params, refundLockTime: refundLockTime.toString() }, escrow });
+      console.log(
+        JSON.stringify(
+          { name, address: escrow.address, refundLockTime: refundLockTime.toString(), currentDaa: virtualDaaScore.toString() },
+          null,
+          2,
+        ),
+      );
+    } finally {
+      await rpc.disconnect();
+    }
+    return;
+  }
+
+  const rpc = await connect(sdk);
+  try {
+    if (cmd === "status") {
+      const { entries } = await rpc.getUtxosByAddresses([addr("client")]);
+      const total = entries.reduce((a, e) => a + e.amount, 0n);
+      console.log(JSON.stringify({ client: addr("client"), utxos: entries.length, balanceSompi: total.toString() }, null, 2));
+      return;
+    }
+
+    const name = need("name", values.name);
+    const s = readState(name);
+    const params = paramsOf(s);
+
+    if (cmd === "fund") {
+      const amount = BigInt(Math.round(Number(need("amount", values.amount)) * 1e8));
+      if (amount <= 0n || amount > 1000n * SOMPI_PER_KAS) throw new Error("--amount must be between 0 and 1000 TKAS");
+      const { entries } = await rpc.getUtxosByAddresses([addr("client")]);
+      const utxos: P2pkUtxo[] = entries
+        .filter((e) => !e.isCoinbase)
+        .map((e) => ({ ...escrowUtxo(e), address: addr("client") }))
+        .sort((a, b) => (b.amountSompi > a.amountSompi ? 1 : -1));
+      const picked: P2pkUtxo[] = [];
+      for (const u of utxos) {
+        picked.push(u);
+        if (picked.reduce((a, x) => a + x.amountSompi, 0n) > amount + SOMPI_PER_KAS / 10n) break;
+      }
+      const { tx, feeSompi } = buildFundingTransaction(sdk, {
+        escrow: s.escrow,
+        params,
+        amountSompi: amount,
+        utxos: picked,
+        changeAddress: addr("client"),
+      });
+      const signed = signFundingTransaction(sdk, tx, [priv.client]);
+      const { transactionId } = await rpc.submitTransaction({ transaction: signed, allowOrphan: false });
+      s.fundingTxId = transactionId;
+      writeState(name, s);
+      console.log(
+        JSON.stringify(
+          { step: "fund", txId: transactionId, escrow: s.escrow.address, amountSompi: amount.toString(), feeSompi: feeSompi.toString() },
+          null,
+          2,
+        ),
+      );
+      await waitForUtxo(rpc, s.escrow.address, transactionId);
+      console.error("escrow UTXO visible on the node");
+      return;
+    }
+
+    if (cmd === "release") {
+      const proof = JSON.parse(readFileSync(need("proof", values.proof), "utf8")) as MilestoneProof;
+      const check = verifyProof(proof, { trustedKeys: [need("trusted-key", values["trusted-key"])] });
+      if (!check.valid) throw new Error(`proof is not valid: ${check.reasons.join("; ")}`);
+      const utxo = await findEscrowUtxo(rpc, s);
+      const probe: SpendRequest = {
+        escrow: s.escrow,
+        params,
+        utxo,
+        outputs: [{ address: addr("contractor"), amountSompi: utxo.amountSompi - SOMPI_PER_KAS / 100n }],
+      };
+      const fee = estimateSpendFee(sdk, probe, "release");
+      const { tx, feeSompi } = buildReleaseTransaction(sdk, {
+        ...probe,
+        outputs: [{ address: addr("contractor"), amountSompi: utxo.amountSompi - fee }],
+      });
+      const contractorSig = signEscrowInput(sdk, tx, params, "contractor", priv.contractor);
+      const verifierSig = verifierCosign(
+        sdk,
+        tx,
+        params,
+        priv.verifier,
+        {
+          cosignWith: "contractor",
+          contractorAddress: addr("contractor"),
+          clientAddress: addr("client"),
+          proof: { valid: true, specSha256: proof.payload.specSha256 },
+        },
+        { denylist: new Set(loadBundledSdnList().denylist) },
+      );
+      finalizeRelease(tx, s.escrow, { contractor: contractorSig, verifier: verifierSig });
+      const { transactionId } = await rpc.submitTransaction({ transaction: tx, allowOrphan: false });
+      s.releaseTxId = transactionId;
+      writeState(name, s);
+      console.log(JSON.stringify({ step: "release", txId: transactionId, to: addr("contractor"), feeSompi: feeSompi.toString() }, null, 2));
+      await waitForUtxo(rpc, addr("contractor"), transactionId);
+      console.error("contractor UTXO visible on the node");
+      return;
+    }
+
+    if (cmd === "settle") {
+      const share = need("to-contractor", values["to-contractor"]);
+      if (!/^\d+(\.\d{1,8})?$/.test(share)) throw new Error("--to-contractor must be a TKAS amount, e.g. 2.5");
+      const [whole, frac = ""] = share.split(".");
+      const toContractorSompi = BigInt(whole) * SOMPI_PER_KAS + BigInt(frac.padEnd(8, "0"));
+      const utxo = await findEscrowUtxo(rpc, s);
+      const { tx, feeSompi } = buildDisputeSettlement(sdk, {
+        escrow: s.escrow,
+        params,
+        utxo,
+        contractorAddress: addr("contractor"),
+        clientAddress: addr("client"),
+        toContractorSompi,
+      });
+      // Both parties sign; the verifier is not involved (policy path 3 in src/kaspa/policy.ts).
+      finalizeRelease(tx, s.escrow, {
+        client: signEscrowInput(sdk, tx, params, "client", priv.client),
+        contractor: signEscrowInput(sdk, tx, params, "contractor", priv.contractor),
+      });
+      const { transactionId } = await rpc.submitTransaction({ transaction: tx, allowOrphan: false });
+      s.settleTxId = transactionId;
+      writeState(name, s);
+      const outputs = tx.outputs.map((o) => o.value.toString());
+      console.log(JSON.stringify({ step: "settle", txId: transactionId, outputsSompi: outputs, feeSompi: feeSompi.toString() }, null, 2));
+      await waitForUtxo(rpc, addr("contractor"), transactionId).catch(() => waitForUtxo(rpc, addr("client"), transactionId));
+      console.error("settlement UTXO visible on the node");
+      return;
+    }
+
+    if (cmd === "refund" && values["submit-early-for-negative-test"]) {
+      // Negative check: the node must refuse a refund whose lock time has not
+      // been reached. Testnet only, opt-in, and refused if the lock time has
+      // already passed (that would be a real refund).
+      const info = await rpc.getServerInfo();
+      const { virtualDaaScore } = await rpc.getBlockDagInfo();
+      assertEarlyRefundNegativeTest(info.networkId, params, virtualDaaScore);
+      const utxo = await findEscrowUtxo(rpc, s);
+      const probe: SpendRequest = {
+        escrow: s.escrow,
+        params,
+        utxo,
+        outputs: [{ address: addr("client"), amountSompi: utxo.amountSompi - SOMPI_PER_KAS / 100n }],
+      };
+      const fee = estimateSpendFee(sdk, probe, "refund");
+      const { tx } = buildRefundTransaction(sdk, { ...probe, outputs: [{ address: addr("client"), amountSompi: utxo.amountSompi - fee }] });
+      finalizeRefund(tx, s.escrow, signEscrowInput(sdk, tx, params, "client", priv.client));
+      console.error(`submitting refund early: lock time ${params.refundLockTime}, DAA now ${virtualDaaScore}; expecting a rejection`);
+      let accepted: string | undefined;
+      try {
+        accepted = (await rpc.submitTransaction({ transaction: tx, allowOrphan: false })).transactionId;
+      } catch (e) {
+        const error = e instanceof Error ? e.message : String(e);
+        s.earlyRefundRejection = {
+          at: new Date().toISOString(),
+          virtualDaaScore: virtualDaaScore.toString(),
+          lockTime: params.refundLockTime.toString(),
+          txId: tx.id,
+          node: rpc.url,
+          error,
+        };
+        writeState(name, s);
+        console.log(JSON.stringify({ step: "early-refund", rejected: true, ...s.earlyRefundRejection }, null, 2));
+        return;
+      }
+      s.refundTxId = accepted;
+      writeState(name, s);
+      throw new Error(`node ACCEPTED a refund before its lock time (tx ${accepted}); this is a bug, report it`);
+    }
+
+    if (cmd === "refund") {
+      const utxo = await findEscrowUtxo(rpc, s);
+      // The node accepts a transaction only once its lock time is below the
+      // virtual DAA score; wait with a small margin.
+      for (;;) {
+        const { virtualDaaScore } = await rpc.getBlockDagInfo();
+        if (virtualDaaScore > params.refundLockTime + 20n) break;
+        const left = (params.refundLockTime + 20n - virtualDaaScore) / DAA_PER_SECOND;
+        console.error(`waiting for DAA ${params.refundLockTime} (now ${virtualDaaScore}, about ${left}s)`);
+        await sleep(Math.min(Number(left) * 1000 + 1000, 15_000));
+      }
+      const probe: SpendRequest = {
+        escrow: s.escrow,
+        params,
+        utxo,
+        outputs: [{ address: addr("client"), amountSompi: utxo.amountSompi - SOMPI_PER_KAS / 100n }],
+      };
+      const fee = estimateSpendFee(sdk, probe, "refund");
+      const { tx, feeSompi } = buildRefundTransaction(sdk, {
+        ...probe,
+        outputs: [{ address: addr("client"), amountSompi: utxo.amountSompi - fee }],
+      });
+      finalizeRefund(tx, s.escrow, signEscrowInput(sdk, tx, params, "client", priv.client));
+      const { transactionId } = await rpc.submitTransaction({ transaction: tx, allowOrphan: false });
+      s.refundTxId = transactionId;
+      writeState(name, s);
+      console.log(
+        JSON.stringify(
+          {
+            step: "refund",
+            txId: transactionId,
+            to: addr("client"),
+            lockTime: params.refundLockTime.toString(),
+            feeSompi: feeSompi.toString(),
+          },
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+
+    throw new Error(`unknown command ${cmd ?? "(none)"}; see the header of scripts/testnet-escrow.ts`);
+  } finally {
+    await rpc.disconnect();
+  }
+}
+
+main().then(
+  () => process.exit(0),
+  (e: unknown) => {
+    console.error(`testnet: ${(e as Error).message}`);
+    process.exit(1);
+  },
+);

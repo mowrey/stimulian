@@ -75,12 +75,21 @@ matters ([aspectron.org](https://aspectron.org/en/projects/kaspa-wasm.html)).
 - A future PR adds the SDK as a pinned dependency for the transaction step only:
   an exact release from the rusty-kaspa GitHub releases (or a source build), with
   its checksum recorded, a version matching the node we test against, and
-  updates only in reviewed PRs. Not added in this PR.
+  updates only in reviewed PRs. Done in the issue #17 PR: rusty-kaspa
+  **v2.1.0** (`kaspa-wasm32-sdk-v2.1.0.zip`, SHA-256
+  `ba674e109ff5dd8bedc4dc2ee8a5ecdf4b600b1178a541d77888ec58310b6124`), fetched
+  and verified by `npm run sdk:fetch`, per-file hashes in `src/kaspa/sdk.ts`,
+  re-checked on every load. Public testnet-10 nodes ran kaspad 2.1.0 on
+  2026-11-30. The SDK is not committed (about 12 MB of WASM); `vendor/` is
+  gitignored.
 - Two implementations of address and script encoding exist (ours and the SDK's).
   The cross-check tests below are what keep them from drifting; if they ever
   disagree, the SDK/rusty-kaspa result wins until the difference is understood.
 - Testnet first: the full fund → release and fund → refund flows run on testnet
   through the SDK before mainnet is even discussed.
+  Done 2026-11-30 on testnet-10 (kaspad 2.1.0), first attempt, no code changes;
+  dispute settlement (client + contractor) and the early-refund rejection done
+  the same day; transaction IDs in [testnet-runbook.md](../testnet-runbook.md#results).
 - The SDK becomes part of the audit scope as a supply-chain item (pinning,
   checksum, provenance), not as code we review line by line.
 
@@ -95,6 +104,17 @@ matters ([aspectron.org](https://aspectron.org/en/projects/kaspa-wasm.html)).
   co-signing policy (`src/kaspa/policy.ts`). Not done.
 - **Legal review** of the escrow flow (money transmission) with counsel, as in
   [compliance.md](../compliance.md). Not done.
+- **Dispute settlement on testnet.** Done 2026-11-30: a client + contractor
+  settlement (no verifier, two outputs) was accepted by kaspad 2.1.0 on
+  testnet-10. The client + verifier release under a written dispute resolution
+  is still offline-only.
+- **Early-refund rejection on a node.** Done 2026-11-30: a client refund
+  submitted about a day before its DAA-score lock time was rejected by kaspad
+  2.1.0 with `transaction input #0 is not finalized` (transaction finality, which
+  the node checks before the script). Not checked live: a refund whose
+  transaction lock time is below the escrow's, so finality passes and only the
+  script's `OP_CHECKLOCKTIMEVERIFY` should fail; `buildRefundTransaction`
+  refuses to build one.
 - **Address decoding findings from the new fuzz work**:
   - Fixed in PR #24: `decodeAddress` now rejects non-canonical padding (unused
     padding bits set, or an extra 5-bit group), so each payload has exactly one
@@ -155,6 +175,8 @@ All of these, in addition to the existing legal gates:
    tests in CI (planned below), all passing.
 2. Full fund → release and fund → refund flows run successfully on testnet
    through the SDK, including a dispute settlement (client + contractor).
+   Fund → release, fund → refund and dispute settlement (client + contractor):
+   done 2026-11-30 (runbook), plus a node rejecting an early refund.
 3. An **independent outside review** of the in-scope code by a reviewer with
    Kaspa/Bitcoin-script and cryptography experience who did not write it, with a
    written report; all high and medium findings fixed or explicitly accepted by
@@ -192,7 +214,25 @@ case).
   and mainnet is refused under the repository's own gates.
 - **Gates:** `LEGAL_GATES` is frozen and both flags are `false`.
 
-### Next (when the SDK is added, separate PR): SDK cross-checks
+### SDK cross-checks (done in the issue #17 PR: `test/kaspa-sdk.test.ts`)
+
+Items 1-4 below are implemented and run in CI against the pinned SDK, offline.
+Results: our addresses (versions 0/1/8, every prefix), P2SH script public keys,
+data pushes at every size boundary, lock times, and the escrow redeem script are
+byte-identical to the SDK's. The SDK, like our decoder, rejects all-uppercase,
+mixed-case and bad-checksum addresses; it does so with a WASM panic
+("unreachable"), so untrusted address strings always go through our decoder
+first. Item 4 is limited: the SDK exposes no script engine, and its Schnorr
+signatures are randomized, so offline tests check structure, fees and key
+handling, and the script engine check is the testnet run
+([testnet-runbook.md](../testnet-runbook.md)), which passed on 2026-11-30: the
+node accepted the co-signed release (key order, no dummy element,
+`ESCROW_SIG_OP_COUNT = 4`), the CLTV refund (DAA-score lock time, sequence 0),
+the client + contractor dispute settlement, and rejected a refund sent before
+its lock time. Item 5 (an independent BLAKE2b)
+is still open; BLAKE2b is cross-checked indirectly through the P2SH hashes.
+
+Original plan:
 
 Run offline against the pinned SDK, no network:
 

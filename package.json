@@ -19,7 +19,9 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "sdn:update": "node scripts/update-ofac-sdn.ts",
-    "sdn:check": "node scripts/check-sdn-freshness.ts"
+    "sdn:check": "node scripts/check-sdn-freshness.ts",
+    "sdk:fetch": "node scripts/fetch-kaspa-sdk.ts",
+    "testnet": "node scripts/testnet-escrow.ts"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
