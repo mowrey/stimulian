@@ -106,13 +106,15 @@ ours, signs only with the party's own key, and lets the verifier co-sign only
 after its policy accepts the transaction's actual outputs. Offline tests
 (`test/kaspa-sdk.test.ts`) cross-check our encodings against the SDK and build
 and sign all three transactions from fixed UTXO fixtures. The live testnet run
-is scripted in [testnet-runbook.md](testnet-runbook.md); it has **not** been run
-yet because the testnet faucets need a person in a browser.
+in [testnet-runbook.md](testnet-runbook.md) passed on testnet-10 on 2026-11-30
+(kaspad 2.1.0): fund → co-signed release and fund → CLTV refund were both
+accepted by the node, which proves the multisig signature order, the declared
+sig-op count and the DAA-score refund path. Transaction IDs are in the runbook.
 
 Open items before any mainnet use:
-- Run the full fund → release and fund → refund flows on testnet-10
-  ([testnet-runbook.md](testnet-runbook.md)) and record the transaction IDs; add a
-  dispute settlement (client + contractor) run.
+- Done 2026-11-30: fund → release and fund → refund on testnet-10
+  ([testnet-runbook.md](testnet-runbook.md)). Still open: a dispute settlement
+  (client + contractor) run, and a negative check that a node rejects an early refund.
 - Independent outside review of the hand-rolled crypto and the SDK integration (ADR 0001).
 - Give the verifier a Schnorr (secp256k1) key; the Ed25519 proof key attests to it.
 - Legal review of the escrow flow (money transmission) with counsel.
@@ -123,8 +125,9 @@ Open items before any mainnet use:
 
 1. ✅ Milestone verifier: spec, criteria, signed proofs, GitHub workflows.
 2. ✅ Kaspa escrow script and address builder.
-3. Testnet transactions: fund, release, refund via the Kaspa WASM SDK. Builders,
-   SDK pin and offline tests done; live testnet run pending (runbook).
+3. ✅ Testnet transactions: fund, release, refund via the Kaspa WASM SDK. Builders,
+   SDK pin, offline tests and live testnet-10 run done (runbook); dispute
+   settlement still offline-only.
 4. Client/contractor onboarding: milestone spec builder, B2B agreement and IP
    assignment templates, contractor verification.
 5. Bot bounties: automated audits and test verification as operational credits.

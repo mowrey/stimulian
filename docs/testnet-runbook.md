@@ -16,25 +16,27 @@ and `src/kaspa/sdk.ts`). This repository never computes a sighash or a signature
 | Funding, release (co-signed) and CLTV refund builders on the SDK | Done (`src/kaspa/transactions.ts`) |
 | Offline tests: SDK cross-checks + transactions built and signed from fixed UTXO fixtures | Done (`test/kaspa-sdk.test.ts`, runs in CI, no network) |
 | Connect to a public testnet-10 node, read DAA score and UTXOs, build an escrow for the live DAA score | Done (public resolver node, kaspad 2.1.0) |
-| Live fund → release on testnet-10 | **Not done yet**: needs test coins (see below) |
-| Live fund → refund (CLTV) on testnet-10 | **Not done yet**: needs test coins (see below) |
+| Live fund → release on testnet-10 | **Done 2026-11-30**: accepted by kaspad 2.1.0 (see [Results](#results)) |
+| Live fund → refund (CLTV) on testnet-10 | **Done 2026-11-30**: accepted by kaspad 2.1.0 (see [Results](#results)) |
 
-**Why the live run did not happen in this PR:** the testnet-10 faucets
-(`faucet-tn10.kaspanet.io`, `faucet-testnet.kaspanet.io`) sit behind a
-Cloudflare browser challenge, so test coins cannot be requested from a script
-without a person in a browser. Everything else needed is scripted below; a
-person spends about 5 minutes on the faucet, then the rest runs from the
-terminal. Record the transaction IDs in the table at the end and tick the
-issue's acceptance boxes in the same PR.
+**Live run (2026-11-30):** test coins came from the testnet-10 faucet (a
+person in a browser, since the faucets sit behind a Cloudflare browser
+challenge); everything after that ran from the terminal with the commands below.
+Both flows were accepted by public testnet-10 nodes on the first attempt, with no
+code changes. Transaction IDs are in [Results](#results).
 
-Until that run is done, **the offline tests prove our encodings agree with the
-SDK and that transactions are well formed, but not that a node accepts the
-escrow spends.** In particular these are only proven by a node:
+This proves on a real node what the offline tests could not:
 
-- signatures in `OP_CHECKMULTISIG` key order with no dummy element;
+- signatures in `OP_CHECKMULTISIG` key order with no dummy element (release,
+  contractor + verifier);
 - the declared signature-operation count of escrow inputs (`ESCROW_SIG_OP_COUNT = 4`);
 - the refund path: `OP_CHECKLOCKTIMEVERIFY` with a DAA-score lock time, transaction
-  lock time equal to the escrow's, input sequence 0.
+  lock time equal to the escrow's, input sequence 0, client signature alone.
+
+Not proven by this run (still open): that a node *rejects* a refund submitted
+before the lock time (the CLI waits instead of submitting early, so the optional
+negative check below was not run), and the dispute settlement path
+(client + contractor).
 
 ## Prerequisites
 
@@ -118,8 +120,16 @@ Each command prints its transaction ID and stores it in
 
 | Flow | Funding tx | Spend tx | Date | kaspad / SDK |
 | --- | --- | --- | --- | --- |
-| fund → release | _pending_ | _pending_ | | 2.1.0 / 2.1.0 |
-| fund → refund | _pending_ | _pending_ | | 2.1.0 / 2.1.0 |
+| fund → release | [`8abebd298c97…`](https://explorer-tn10.kaspa.org/txs/8abebd298c9719d36f7eb92434c2ba7dd9a77522b95e3233e0eb3d19ab19fa66) | [`81a0f5a1f329…`](https://explorer-tn10.kaspa.org/txs/81a0f5a1f3297b6b457e1f77f997ba513621e46c268aa0182f5f54eafba79e64) | 2026-11-30 | 2.1.0 / 2.1.0 |
+| fund → refund | [`04ad136ee733…`](https://explorer-tn10.kaspa.org/txs/04ad136ee733d37291e083d18fd3c55f1ec753a057b1d76c87f410e7905d4ff9) | [`ad0ae48213e0…`](https://explorer-tn10.kaspa.org/txs/ad0ae48213e0f26e3d3544af6c7677c7d2388b0838b817ef4c9d32437dc24e09) | 2026-11-30 | 2.1.0 / 2.1.0 |
+
+Full transaction IDs (all `is_accepted: true` on
+[api-tn10.kaspa.org](https://api-tn10.kaspa.org/docs), checked 2026-11-30):
+
+- release-demo funding (5 TKAS to `kaspatest:prtmsp0ul5vlu2c2cldjvkkphzv8gqkwsm8al3kheztnksph37l8xn2lxzl5n`): `8abebd298c9719d36f7eb92434c2ba7dd9a77522b95e3233e0eb3d19ab19fa66`
+- release-demo release (4.995062 TKAS to the contractor, co-signed by the verifier after an OFAC-screened policy check): `81a0f5a1f3297b6b457e1f77f997ba513621e46c268aa0182f5f54eafba79e64`
+- refund-demo funding (5 TKAS to `kaspatest:pp9rd34s8dumqze4synft34v00pdluge73d63hgerhz478p0gy85gg9axz9kp`, lock time DAA 637116852, about 2 minutes): `04ad136ee733d37291e083d18fd3c55f1ec753a057b1d76c87f410e7905d4ff9`
+- refund-demo refund (4.995128 TKAS back to the client after DAA 637116852, client signature only): `ad0ae48213e0f26e3d3544af6c7677c7d2388b0838b817ef4c9d32437dc24e09`
 
 If a node rejects a spend, record the exact error here and open an issue; do
 not loosen a check to get a transaction through.
