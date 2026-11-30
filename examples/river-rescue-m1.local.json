@@ -1,0 +1,18 @@
+{
+  "schema": "stimuli.milestone/v1",
+  "id": "river-rescue-m1-local",
+  "title": "Rescue asset registry: data model and inventory API (local example)",
+  "description": "Same milestone as river-rescue-m1.json, runnable from one clone: the client repo is examples/river-rescue-registry and the GitHub check is replaced by running its tests locally (needs --allow-exec).",
+  "repo": "example-client/river-rescue-registry",
+  "client": { "name": "Hardin County mutual-aid group (example)" },
+  "contractor": { "github": "student-builder" },
+  "payout": { "amountSompi": "150000000000", "network": "kaspa-testnet-10" },
+  "criteria": [
+    { "id": "tests", "type": "command", "run": "node --test \"test/*.test.ts\"", "timeoutSec": 120 },
+    { "id": "readme", "type": "file_exists", "path": "README.md" },
+    { "id": "schema", "type": "file_exists", "path": "src/schema.sql" },
+    { "id": "api-has-inventory", "type": "file_contains", "path": "src/routes.ts", "pattern": "/inventory" },
+    { "id": "no-private-keys", "type": "forbid_pattern", "pattern": "-----BEGIN [A-Z ]*PRIVATE KEY-----" },
+    { "id": "no-hardcoded-tokens", "type": "forbid_pattern", "pattern": "(ghp_[A-Za-z0-9]{36}|AKIA[0-9A-Z]{16})" }
+  ]
+}
