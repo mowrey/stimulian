@@ -70,3 +70,5 @@ design, and the roadmap.
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+`package.json` keeps `"private": true` on purpose. It only stops the code from being published to npm by accident; this GitHub repository stays public.
