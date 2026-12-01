@@ -115,11 +115,11 @@ async function pastMedianTimeMs(): Promise<bigint> {
 }
 
 async function mineUntilTime(target: bigint): Promise<bigint> {
-  for (let guard = 0; guard < 600; guard++) {
+  for (let guard = 0; guard < 400; guard++) {
     const t = await pastMedianTimeMs();
-    if (t >= target) return t;
-    await new Promise((r) => setTimeout(r, 1_000));
-    await mineBlocks(session, 2);
+    if (t > target) return t;
+    await new Promise((r) => setTimeout(r, 250));
+    await mineBlocks(session, 25);
   }
   throw new Error("mineUntilTime: past median time did not reach the deadline");
 }
@@ -128,6 +128,42 @@ let ref: any;
 let ctor: any[];
 let REFUND_AT = 0n;
 const contract = () => ({ compileRecord: ref, contract: "StimuliEscrow", constructorArgs: ctor });
+
+/** Compiles StimuliEscrow (the pinned silverc, through `hardkas silver compile`) with this deadline; later deploys use it. */
+async function compileWith(refundAt: bigint) {
+  REFUND_AT = refundAt;
+  const specSha256 = [...Buffer.from("ab".repeat(32), "hex")];
+  ctor = [
+    { kind: "bytes", value: xonly("client") },
+    { kind: "bytes", value: xonly("contractor") },
+    { kind: "bytes", value: xonly("verifier") },
+    { kind: "bytes", value: destination("client") },
+    { kind: "bytes", value: destination("contractor") },
+    { kind: "int", value: PRINCIPAL.toString() },
+    { kind: "bytes", value: specSha256 },
+    { kind: "int", value: refundAt.toString() },
+  ];
+  fs.copyFileSync(SOURCE, path.join(ws, "stimuli-escrow.sil"));
+  fs.writeFileSync(path.join(ws, "stimuli-escrow.args.json"), JSON.stringify(ctor));
+  const c = spawnSync(
+    process.execPath,
+    [cliDist, "silver", "compile", "stimuli-escrow.sil", "--args", "stimuli-escrow.args.json", "--network", "simnet", "--json"],
+    { cwd: ws, encoding: "utf8", env: process.env, timeout: 180_000 },
+  );
+  expect(c.status, `${c.stdout}\n${c.stderr}`).toBe(0);
+  const rec = JSON.parse(
+    c.stdout
+      .trim()
+      .split(/\r?\n(?=\{)/)
+      .pop()!,
+  );
+  ref = {
+    contentHash: rec.contentHash,
+    artifactSha256: rec.provenance.artifactSha256,
+    path: path.relative(ws, rec.recordPath).replace(/\\/g, "/"),
+  };
+  (evidence.contracts ??= []).push({ refundAt, principal: PRINCIPAL, deposit: DEPOSIT, artifactSha256: ref.artifactSha256 });
+}
 
 async function deploy(): Promise<{ address: string; outpoint: { transactionId: string; index: number } }> {
   const plan: any = await sdk.covenants.planContractDeploy({ contract: contract() as any, amountSompi: DEPOSIT, funder: ALICE });
@@ -240,39 +276,8 @@ beforeAll(async () => {
   fs.writeFileSync(path.join(ws, "hardkas.config.ts"), `export default ${JSON.stringify(config, null, 2)};\n`);
   sdk = await Hardkas.open({ cwd: ws, network: "simnet" });
 
-  // the deadline: a few minutes of chain time ahead, so S-4 can be tried early and then on time
-  REFUND_AT = (await pastMedianTimeMs()) + 240_000n;
-  const specSha256 = [...Buffer.from("ab".repeat(32), "hex")];
-  ctor = [
-    { kind: "bytes", value: xonly("client") },
-    { kind: "bytes", value: xonly("contractor") },
-    { kind: "bytes", value: xonly("verifier") },
-    { kind: "bytes", value: destination("client") },
-    { kind: "bytes", value: destination("contractor") },
-    { kind: "int", value: PRINCIPAL.toString() },
-    { kind: "bytes", value: specSha256 },
-    { kind: "int", value: REFUND_AT.toString() },
-  ];
-  fs.copyFileSync(SOURCE, path.join(ws, "stimuli-escrow.sil"));
-  fs.writeFileSync(path.join(ws, "stimuli-escrow.args.json"), JSON.stringify(ctor));
-  const c = spawnSync(
-    process.execPath,
-    [cliDist, "silver", "compile", "stimuli-escrow.sil", "--args", "stimuli-escrow.args.json", "--network", "simnet", "--json"],
-    { cwd: ws, encoding: "utf8", env: process.env, timeout: 180_000 },
-  );
-  expect(c.status, `${c.stdout}\n${c.stderr}`).toBe(0);
-  const rec = JSON.parse(
-    c.stdout
-      .trim()
-      .split(/\r?\n(?=\{)/)
-      .pop()!,
-  );
-  ref = {
-    contentHash: rec.contentHash,
-    artifactSha256: rec.provenance.artifactSha256,
-    path: path.relative(ws, rec.recordPath).replace(/\\/g, "/"),
-  };
-  evidence.contract = { refundAt: REFUND_AT, principal: PRINCIPAL, deposit: DEPOSIT, artifactSha256: ref.artifactSha256 };
+  // S-1..S-3 never reach the deadline branch: their instance's deadline is an hour of chain time away
+  await compileWith((await pastMedianTimeMs()) + 3_600_000n);
 });
 
 afterAll(async () => {
@@ -336,6 +341,9 @@ describe("StimuliEscrow on rusty-kaspad (isolated simnet)", () => {
   });
 
   it("S-4 refundAfterDeadline: refused before refundAt, accepted by the client alone after it", async () => {
+    // simnet's past median time moves with the blocks mined, not the wall clock: a deadline a few seconds of chain time
+    // ahead, compiled now, is reached by mining (as HardKAS's own CLTV vectors do)
+    await compileWith((await pastMedianTimeMs()) + 5_000n);
     const d = await deploy();
     const payments = [{ address: ADDR.client!, amountSompi: PRINCIPAL }];
     // N-3: a lock time below refundAt is refused before anything is signed
