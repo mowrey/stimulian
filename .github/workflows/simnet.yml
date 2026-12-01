@@ -1,0 +1,62 @@
+name: simnet
+# StimuliEscrow (contracts/stimuli-escrow.sil) against a real rusty-kaspad on an isolated simnet,
+# through HardKAS's own harness: its pinned node image, pinned silverc and v1 contract engine.
+# The test (simnet/stimuli-escrow.simnet.test.ts) is copied into a HardKAS checkout at a pinned
+# commit and run with HardKAS's simnet config. Simnet only: no key, token or secret is used.
+on:
+  pull_request:
+    paths:
+      - contracts/**
+      - simnet/**
+      - .github/workflows/simnet.yml
+  workflow_dispatch:
+permissions: { contents: read }
+env:
+  # KasLabDevs/HardKas, @hardkas/* 1.0.1 (main, 2026-11-30)
+  HARDKAS_COMMIT: 1ac75a64a068977ce161e5a96ebc854107c0411a
+jobs:
+  stimuli-escrow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: KasLabDevs/HardKas
+          ref: ${{ env.HARDKAS_COMMIT }}
+          path: .hardkas
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 24.22.1 }
+      - uses: pnpm/action-setup@v4
+        with: { version: 9.15.4 }
+      - name: Install and build HardKAS
+        working-directory: .hardkas
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Install the pinned kaspa-wasm and silverc (verified against HardKAS's pins)
+        working-directory: .hardkas
+        run: node scripts/ci-toolchain-install.mjs kaspa-wasm silverc
+      - name: Pull the pinned node and miner images (by digest)
+        working-directory: .hardkas
+        run: |
+          node -e "import('./packages/core/dist/index.js').then((m) => console.log([m.KASPAD_REFERENCE_IMAGE, m.CPUMINER_REFERENCE_IMAGE].join('\n')))" > images.txt
+          xargs -n1 docker pull < images.txt
+      - name: Run StimuliEscrow on simnet
+        working-directory: .hardkas
+        env:
+          HARDKAS_TEST_SIMNET_LABELS: hardkas.session=ci,stimuli.ci.run=${{ github.run_id }}-${{ github.run_attempt }}
+          HARDKAS_TEST_SIMNET_DATA_ROOT: ${{ runner.temp }}/simnet-data
+          STIMULI_SIMNET_EVIDENCE: ${{ runner.temp }}/stimuli-escrow-simnet.json
+        run: |
+          mkdir -p "$HARDKAS_TEST_SIMNET_DATA_ROOT"
+          cp ../simnet/stimuli-escrow.simnet.test.ts packages/sdk/test/
+          cp ../contracts/stimuli-escrow.sil packages/sdk/test/
+          pnpm vitest run --config vitest.simnet.config.ts packages/sdk/test/stimuli-escrow.simnet.test.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stimuli-escrow-simnet-evidence
+          path: ${{ runner.temp }}/stimuli-escrow-simnet.json
+          if-no-files-found: warn

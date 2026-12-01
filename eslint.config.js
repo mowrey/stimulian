@@ -5,7 +5,8 @@ import prettier from "eslint-config-prettier";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["node_modules/", "coverage/", "dist/", "vendor/", ".stimuli-testnet/"] },
+  // simnet/ runs inside a HardKAS checkout (.github/workflows/simnet.yml) and is type-checked there.
+  { ignores: ["node_modules/", "coverage/", "dist/", "vendor/", ".stimuli-testnet/", "simnet/"] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
