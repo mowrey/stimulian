@@ -8,8 +8,10 @@
 
 ## Context
 
-HardKAS ([KasLabDevs/HardKas](https://github.com/KasLabDevs/HardKas)) shipped
-1.0.0 on 2026-11-24 and 1.0.1 on 2026-11-30. Its escrow module is now part of
+HardKAS ([KasLabDevs/HardKas](https://github.com/KasLabDevs/HardKas)) released
+1.0.0 on 2026-11-24 (GitHub release and npm). Its main branch carried
+`@hardkas/*` 1.0.1 on 2026-11-30 (the commit the simnet job pins); 1.0.1 was not
+yet a GitHub release or on npm as of 2026-12-01. Its escrow module is now part of
 `@hardkas/sdk` (`createEscrow`, `sdk.escrow`, `hardkas escrow create|fund|status|prepare|sign|release|reconcile`).
 Its escrows are SilverScript contracts compiled with a pinned `silverc` v1.0.0.
 
