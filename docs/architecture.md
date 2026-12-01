@@ -97,10 +97,10 @@ hand-rolled BLAKE2b, address and script code stays, is property-tested
 an independent outside review before any mainnet use. The ADR also holds the
 threat model and audit plan.
 
-**Escrow contract (proposed, [ADR 0002](adr/0002-hardkas-escrow.md)):** a
+**Escrow contract (accepted, not yet implemented, [ADR 0002](adr/0002-hardkas-escrow.md)):** a
 SilverScript `StimuliEscrow` (`contracts/stimuli-escrow.sil`) based on HardKAS's
-`EscrowFull`, adding a client-alone refund after the deadline. Not adopted; the
-current P2SH escrow stays until Adrian decides and simnet and testnet runs pass.
+`EscrowFull`, adding a client-alone refund after the deadline. Chosen 2026-12-01;
+the current P2SH escrow stays until simnet and testnet runs pass.
 
 **Transactions (testnet, issue #17):** `src/kaspa/transactions.ts` builds the
 funding, release (two-party co-signed) and CLTV refund transactions with the SDK,
