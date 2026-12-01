@@ -37,7 +37,7 @@ const cliDist = path.join(repoRoot, "packages", "cli", "dist", "index.js");
 const SOURCE = process.env.STIMULI_ESCROW_SOURCE ?? path.join(__dirname, "stimuli-escrow.sil");
 
 const SOMPI = 100_000_000n;
-const DEPOSIT = 20n * SOMPI;
+const DEPOSIT = 2n * SOMPI;
 const FEE = 3_000_000n; // 0.03 KAS, what the exact-value output leaves to the miner
 const PRINCIPAL = DEPOSIT - FEE;
 const MAX_FEE = 10_000_000n;
@@ -221,7 +221,7 @@ beforeAll(async () => {
   }
   const info: any = await session.rpc.getServerInfo();
   evidence.node = { rpcUrl: session.rpcUrl, serverVersion: info.serverVersion, networkId: info.networkId };
-  await fundTestAccount(session, ALICE, 10_000_000_000n);
+  await fundTestAccount(session, ALICE, 1_000_000_000n);
   await mineBlocks(session, 30);
 
   parent = fs.mkdtempSync(path.join(os.tmpdir(), "stimuli-escrow-"));
