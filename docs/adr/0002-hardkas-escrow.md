@@ -53,19 +53,43 @@ what keeps the verifier from blocking funds indefinitely (`checkRefundLockTime`)
 Options:
 
 1. **Fork `EscrowFull` into a `StimuliEscrow` contract** with a lock-time refund
-   entry for the client alone. Keeps our guarantee and gains in-script payout
+   entry for the client alone. **Recommended, and drafted in this PR**
+   (`contracts/stimuli-escrow.sil`). Keeps our guarantee and gains in-script payout
    enforcement, but the contract loses HardKAS's evidence and needs its own tests;
    whether `sdk.escrow` accepts a custom contract is unconfirmed.
 2. **Adopt `EscrowFull` as-is** and drop the client-alone refund. Simpler, weaker
    for clients. `toHardkasEscrowFull` refuses unless `acceptNoTimeoutRefund: true`.
 3. **Keep our P2SH escrow** and use HardKAS only for tooling (`watch`, localnet).
 
+## StimuliEscrow (option 1, drafted)
+
+`contracts/stimuli-escrow.sil` is `EscrowFull` with our names and one more entry:
+
+| Entry | Signers | Pays |
+| --- | --- | --- |
+| `releaseToContractor` | contractor + verifier | exactly `principal` to the contractor |
+| `refundClient` | client + verifier | exactly `principal` to the client (written dispute resolution) |
+| `mutualSettle` | client + contractor | `principal` to one side, or split across both |
+| `refundAfterDeadline` | client alone, once `tx.time >= refundAt` | exactly `principal` to the client |
+
+`refundAt` is a `temporal` in Unix milliseconds; silverc v1.0.0 compiles
+`require(tx.time >= refundAt)` to `OP_CHECKLOCKTIMEVERIFY`, so a spend needs a
+timestamp lock time at or past the deadline. `specSha256` replaces
+`escrowNonce`. `stimuliEscrowConstructorArgs` builds the constructor arguments,
+and a test compiles the contract when `SILVERC` points at the pinned silverc
+v1.0.0 (SHA-256 per HardKAS `packages/core/src/toolchains.ts`).
+
+Costs: this contract has none of HardKAS's escrow evidence, so it needs its own
+simnet runs of every entry, including a deadline refund refused before
+`refundAt`. Whether `sdk.escrow` accepts a custom contract is unconfirmed; if
+not, the spike uses HardKAS's generic SilverScript deploy and spend path.
+
 ## Testnet plan
 
-1. Spike behind a flag: compile `EscrowFull` from the mapped config with
-   `createEscrow` and compare terms against our escrow for the same milestone.
-2. Run fund -> `releaseToSeller`, fund -> `refundBuyer`, and a two-output
-   `mutualRelease` on `hardkas localnet` (simnet), where HardKAS's escrow and
+1. Spike behind a flag: compile `StimuliEscrow` with the pinned silverc and
+   compare its terms against our P2SH escrow for the same milestone.
+2. Run fund -> `releaseToContractor`, fund -> `refundClient`, a two-output
+   `mutualSettle`, and `refundAfterDeadline` before and after `refundAt` on `hardkas localnet` (simnet), where HardKAS's escrow and
    covenants are evidenced.
 3. Repeat on testnet-10 behind HardKAS's payments opt-in. HardKAS reports
    covenants as not yet evidenced on testnet-10, so record transaction IDs in

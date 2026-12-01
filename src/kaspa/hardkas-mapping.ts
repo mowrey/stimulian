@@ -96,3 +96,45 @@ export function toHardkasEscrowFull(m: StimuliMilestoneEscrow, opts: { acceptNoT
   }
   return config;
 }
+
+// ---------------------------------------------------------------------------
+// StimuliEscrow (contracts/stimuli-escrow.sil): EscrowFull plus a client-alone
+// refund after the deadline. Constructor arguments in silverscript-abi's
+// {kind, value} form, for `silverc --constructor-args`.
+// ---------------------------------------------------------------------------
+
+export const STIMULI_ESCROW_CONTRACT = "StimuliEscrow";
+export const LOCK_TIME_THRESHOLD_MS = 500_000_000_000n;
+
+export type SilverArg = { kind: "bytes"; value: number[] } | { kind: "int"; value: string };
+
+// Destinations as the contract compares them: the 2-byte script version (0) then the script,
+// matching HardKAS's destinationArg.
+function destination(spkHex: string): number[] {
+  return [0, 0, ...hex.from(spkHex)];
+}
+
+export function stimuliEscrowConstructorArgs(m: StimuliMilestoneEscrow, refundAtMs: bigint): SilverArg[] {
+  if (refundAtMs < LOCK_TIME_THRESHOLD_MS) {
+    throw new Error("refundAtMs must be a Unix timestamp in milliseconds (tx.time), not a DAA score");
+  }
+  const c = toHardkasEscrowFull(m, { acceptNoTimeoutRefund: true });
+  const bytes = (h: string): SilverArg => ({ kind: "bytes", value: [...hex.from(h)] });
+  return [
+    bytes(c.buyer.publicKeyHex),
+    bytes(c.seller.publicKeyHex),
+    bytes(c.arbiter.publicKeyHex),
+    { kind: "bytes", value: destination(c.buyerDestinationSpk) },
+    { kind: "bytes", value: destination(c.sellerDestinationSpk) },
+    { kind: "int", value: c.principal },
+    bytes(c.escrowNonce),
+    { kind: "int", value: refundAtMs.toString() },
+  ];
+}
+
+// Exact JSON for silverc: ints are written as integer literals so values above 2^53 stay exact.
+export function serializeSilverArgs(args: SilverArg[]): string {
+  return `[${args
+    .map((a) => (a.kind === "int" ? `{"kind":"int","value":${a.value}}` : `{"kind":"bytes","value":${JSON.stringify(a.value)}}`))
+    .join(",")}]`;
+}

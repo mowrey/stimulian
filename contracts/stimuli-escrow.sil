@@ -1,0 +1,66 @@
+pragma silverscript ^0.1.0;
+
+// StimuliEscrow: HardKAS 1.0's EscrowFull (v2) plus a client-alone refund after
+// the deadline. Proposed in docs/adr/0002-hardkas-escrow.md. Testnet only.
+//
+// Roles: client (buyer), contractor (seller), verifier (arbiter).
+// specSha256 takes the place of EscrowFull's escrowNonce: it binds the address
+// to one milestone spec, so changing the spec changes the address.
+// refundAt is a Unix timestamp in milliseconds (tx.time), as in our P2SH escrow.
+contract StimuliEscrow(
+    pubkey client,
+    pubkey contractor,
+    pubkey verifier,
+    byte[] clientSpk,
+    byte[] contractorSpk,
+    int principal,
+    byte[] specSha256,
+    temporal refundAt
+) {
+    // Proof-backed release: contractor + verifier, the whole principal to the contractor.
+    entry releaseToContractor(sig contractorSig, sig verifierSig) {
+        require(checkSig(contractorSig, contractor));
+        require(checkSig(verifierSig, verifier));
+        require(specSha256.length == 32);
+        require(tx.outputs.length == 1);
+        require(tx.outputs[0].scriptPubKey == contractorSpk);
+        require(tx.outputs[0].value == principal);
+    }
+
+    // Verifier-backed refund before the deadline (written dispute resolution).
+    entry refundClient(sig clientSig, sig verifierSig) {
+        require(checkSig(clientSig, client));
+        require(checkSig(verifierSig, verifier));
+        require(specSha256.length == 32);
+        require(tx.outputs.length == 1);
+        require(tx.outputs[0].scriptPubKey == clientSpk);
+        require(tx.outputs[0].value == principal);
+    }
+
+    // Client and contractor settle between themselves: one side, or split.
+    entry mutualSettle(sig clientSig, sig contractorSig) {
+        require(checkSig(clientSig, client));
+        require(checkSig(contractorSig, contractor));
+        require(specSha256.length == 32);
+        if (tx.outputs.length == 1) {
+            require(tx.outputs[0].value == principal);
+            require(tx.outputs[0].scriptPubKey == clientSpk || tx.outputs[0].scriptPubKey == contractorSpk);
+        } else {
+            require(tx.outputs.length == 2);
+            require(tx.outputs[0].scriptPubKey == clientSpk);
+            require(tx.outputs[1].scriptPubKey == contractorSpk);
+            require(tx.outputs[0].value + tx.outputs[1].value == principal);
+        }
+    }
+
+    // After the deadline the client alone recovers the principal. This is the
+    // branch EscrowFull lacks; it keeps the verifier from blocking funds.
+    entry refundAfterDeadline(sig clientSig) {
+        require(tx.time >= refundAt);
+        require(checkSig(clientSig, client));
+        require(specSha256.length == 32);
+        require(tx.outputs.length == 1);
+        require(tx.outputs[0].scriptPubKey == clientSpk);
+        require(tx.outputs[0].value == principal);
+    }
+}
