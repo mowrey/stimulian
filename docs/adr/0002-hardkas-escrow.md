@@ -1,8 +1,8 @@
-# ADR 0002: Adopting HardKAS 1.0's escrow and covenant tooling (proposed)
+# ADR 0002: Adopting HardKAS 1.0's escrow and covenant tooling
 
-- **Status:** Proposed
+- **Status:** Accepted (option 1, StimuliEscrow), 2026-12-01; implementation pending the testnet plan below
 - **Date:** 2026-11-30
-- **Decided by:** Adrian Mowrey (owner), pending
+- **Decided by:** Adrian Mowrey (owner), 2026-12-01
 - **Scope:** decision and testnet plan only. No mainnet gate changes; Stimuli
   Network stays testnet-only (`src/compliance/gates.ts`).
 
@@ -62,6 +62,15 @@ Options:
 2. **Adopt `EscrowFull` as-is** and drop the client-alone refund. Simpler, weaker
    for clients. `toHardkasEscrowFull` refuses unless `acceptNoTimeoutRefund: true`.
 3. **Keep our P2SH escrow** and use HardKAS only for tooling (`watch`, localnet).
+
+## Decision
+
+Option 1. Adrian Mowrey (2026-12-01): he wants the client to be able to get its
+money back when things aren't working and the client wants out of the contract.
+`StimuliEscrow` keeps three ways to do that: `refundClient` with the verifier
+before the deadline, `mutualSettle` with the contractor at any time, and
+`refundAfterDeadline` alone once `refundAt` has passed. Until the testnet plan
+below passes, the current P2SH escrow stays in use and nothing is swapped.
 
 ## StimuliEscrow (option 1, drafted)
 
