@@ -169,6 +169,9 @@ dependency.
   generated and loaded.
 - The SDK integration code (once written): which SDK calls are used, what is
   passed in, and how the pinned build is verified.
+- StimuliEscrow (ADR 0002, issue #31): the artifact-as-template script builder
+  (`src/kaspa/stimuli-escrow.ts`), its v1 spends (`src/kaspa/stimuli-transactions.ts`)
+  and the v1 mass and fee formulas (`src/kaspa/v1-mass.ts`).
 - Out of scope: the SDK's own internals (relied on as the reference
   implementation; covered by provenance checks instead).
 

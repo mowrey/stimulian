@@ -101,10 +101,53 @@ hand-rolled BLAKE2b, address and script code stays, is property-tested
 an independent outside review before any mainnet use. The ADR also holds the
 threat model and audit plan.
 
-**Escrow contract (accepted, not yet implemented, [ADR 0002](adr/0002-hardkas-escrow.md)):** a
+**Escrow contract (accepted, [ADR 0002](adr/0002-hardkas-escrow.md); behind a flag, issue #31):** a
 SilverScript `StimuliEscrow` (`contracts/stimuli-escrow.sil`) based on HardKAS's
 `EscrowFull`, adding a client-alone refund after the deadline. Chosen 2026-12-01;
-the current P2SH escrow stays until simnet and testnet runs pass.
+the P2SH escrow stays the default until simnet and testnet runs pass.
+`--escrow stimuli` selects it:
+
+```bash
+node src/cli.ts escrow --escrow stimuli --spec milestone.json \
+  --client-key <hex> --contractor-key <hex> --verifier-key <hex> \
+  --client-address <kaspatest:...> --contractor-address <kaspatest:...> \
+  --refund-after 2027-03-01
+node src/cli.ts escrow-compare <same options>   # terms vs the P2SH escrow; exit 0 = same
+```
+
+- **Script without a compiler.** `contracts/stimuli-escrow.compiled.json` is
+  the pinned silverc v1.0.0's output for fixed fixture arguments
+  (`npm run silverc:compile`). silverc inlines each constructor argument as a
+  push, so `src/kaspa/stimuli-escrow.ts` treats the artifact as a template and
+  pushes each escrow's own arguments into those slots. CI downloads the pinned
+  silverc (`npm run silverc:fetch`, SHA-256 checked), recompiles the artifact
+  and requires byte equality with the committed file and with the template for
+  random argument sets. Building an escrow never runs silverc. The lock is P2SH
+  of the script, as HardKAS deploys it.
+- **Entries.** Signature script = signatures in parameter order, the entry's
+  dispatch tag, the script (silverscript-abi, as HardKAS encodes it).
+  `releaseToContractor` (contractor + verifier) and `refundClient` (client +
+  verifier) pay exactly the principal to the pinned payout script;
+  `mutualSettle` (client + contractor) pays one side or splits, client first;
+  `refundAfterDeadline` (client alone) needs a transaction lock time at or past
+  `refundAt` (Unix ms; silverc compiles `tx.time` to `OP_CHECKLOCKTIMEVERIFY`).
+- **Transactions** (`src/kaspa/stimuli-transactions.ts`). Funding is the same
+  SDK-built P2PK spend as the P2SH escrow's, paying exactly principal + a fee
+  reserve (default 0.03 TKAS). Spends are version-1 transactions as HardKAS
+  builds contract spends: sig-op count 0, a compute budget from rusty-kaspa's
+  upper-bound estimate, storage mass set, sequence 0, mass and fee floor per the
+  node's rules (`src/kaspa/v1-mass.ts`, since the SDK's calculator ignores v1
+  budgets). The fee is the escrow value above principal and must sit between
+  the floor and a cap (default 0.1 TKAS); below principal no entry can ever
+  spend the output. Signatures come from the SDK with each party's own key; the
+  verifier signs only through `stimuliVerifierCosign`, which runs
+  `src/kaspa/policy.ts` (rule 6 included) on the real outputs with the parties'
+  addresses, spec and verifier key taken from the escrow. Non-testnet networks
+  and addresses are refused.
+- **Terms comparison.** `compareEscrowTerms` reads both scripts back (P2SH redeem
+  script and StimuliEscrow template slots) and compares network, spec, the three
+  keys, amount (P2SH funded amount vs principal) and refund deadline (a DAA-score
+  P2SH deadline never matches). StimuliEscrow additionally pins both payout scripts.
 
 **Transactions (testnet, issue #17):** `src/kaspa/transactions.ts` builds the
 funding, release (two-party co-signed) and CLTV refund transactions with the SDK,
@@ -139,6 +182,8 @@ Open items before any mainnet use:
 - Legal review of the escrow flow (money transmission) with counsel.
 - Kaspa's newer introspection opcodes (KIP-10) could let the script itself
   enforce the payout address and amount; confirm what mainnet supports first.
+  StimuliEscrow does this on simnet; testnet-10 support for its v1 spends is
+  not yet evidenced (ADR 0002 testnet plan).
 
 ## Roadmap
 

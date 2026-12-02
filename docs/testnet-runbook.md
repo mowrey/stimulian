@@ -161,6 +161,38 @@ The coins stay in the escrow until its lock time. To recover them afterwards,
 run the normal `npm run testnet -- refund --name early-refund-demo` (it waits
 for the lock time, then refunds to the client).
 
+## 6. StimuliEscrow (`--escrow stimuli`, ADR 0002, issue #31)
+
+**Not run on testnet yet.** StimuliEscrow spends are version-1 transactions
+with covenant introspection; HardKAS reports covenants as not yet evidenced on
+testnet-10, so the node may refuse them. Record exactly what it answers in
+[Results](#results).
+
+```bash
+# Principal is set at escrow time (TKAS); refundAt = now + --lock-in seconds (Unix ms)
+npm run testnet -- escrow --escrow stimuli --name stimuli-release --spec $SPEC --lock-in 86400 --amount 1
+npm run testnet -- fund --name stimuli-release          # principal + 0.03 TKAS fee reserve
+npm run testnet -- release --name stimuli-release --proof proof.json --trusted-key "$PUB"   # releaseToContractor
+
+npm run testnet -- escrow --escrow stimuli --name stimuli-dispute --spec $SPEC --lock-in 86400 --amount 1
+npm run testnet -- fund --name stimuli-dispute
+npm run testnet -- refund-client --name stimuli-dispute --dispute-resolution DR-1 \
+  --attestation escrow-key-attestation.json --trusted-key "$PUB"                            # refundClient
+
+npm run testnet -- escrow --escrow stimuli --name stimuli-settle --spec $SPEC --lock-in 86400 --amount 1
+npm run testnet -- fund --name stimuli-settle
+npm run testnet -- settle --name stimuli-settle --to-contractor 0.4                         # mutualSettle, two outputs
+
+npm run testnet -- escrow --escrow stimuli --name stimuli-deadline --spec $SPEC --lock-in 600 --amount 1
+npm run testnet -- fund --name stimuli-deadline
+npm run testnet -- refund --name stimuli-deadline --submit-early-for-negative-test          # must be rejected
+npm run testnet -- refund --name stimuli-deadline                                           # waits for refundAt
+```
+
+Each entry pays exactly the principal; the fee is the 0.03 TKAS reserve.
+`refund` waits until the node's past median time passes `refundAt` (the node
+checks a Unix-ms lock time against it).
+
 Each command prints its transaction ID and stores it in
 `.stimuli-testnet/escrow-<name>.json`. Look transactions up on
 <https://explorer-tn10.kaspa.org/>.
@@ -214,5 +246,8 @@ any mainnet use"):
   escrow's): not sent to a node, see the note under Status.
 - **Legal review** of the escrow flow with counsel ([compliance.md](compliance.md)).
 - **Independent outside review** of the hand-rolled crypto and of the SDK
-  integration (`src/kaspa/sdk.ts`, `src/kaspa/transactions.ts`).
+  integration (`src/kaspa/sdk.ts`, `src/kaspa/transactions.ts`, and for
+  StimuliEscrow `src/kaspa/stimuli-escrow.ts`, `stimuli-transactions.ts`,
+  `v1-mass.ts`).
+- **StimuliEscrow on testnet-10** (section 6): not run yet.
 - Mainnet gates in `src/compliance/gates.ts` stay hard-coded `false`.

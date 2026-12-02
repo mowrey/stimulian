@@ -101,6 +101,8 @@ export interface SdkTransactionInput {
   sequence: bigint;
   sigOpCount: number;
   signatureScript: Hex | undefined;
+  /** Version-1 transactions: the input's compute budget (u16) instead of a sig-op count. */
+  computeBudget?: number;
 }
 
 export interface SdkTransactionOutput {
@@ -112,6 +114,7 @@ export interface SdkTransaction {
   readonly id: Hex;
   version: number;
   lockTime: bigint;
+  storageMass: bigint;
   readonly inputs: SdkTransactionInput[];
   readonly outputs: SdkTransactionOutput[];
   finalize(): unknown;
@@ -126,6 +129,24 @@ export interface SdkUtxoEntry {
   scriptPublicKey: SdkScriptPublicKey | { version: number; script: Hex };
   blockDaaScore: bigint;
   isCoinbase: boolean;
+}
+
+/** `new Transaction(...)` argument (kaspa.d.ts ITransaction), as this repository uses it. */
+export interface SdkTransactionInit {
+  version: number;
+  inputs: {
+    previousOutpoint: { transactionId: Hex; index: number };
+    signatureScript: Hex;
+    sequence: bigint;
+    sigOpCount: number;
+    computeBudget?: number;
+    utxo: SdkUtxoEntry;
+  }[];
+  outputs: { value: bigint; scriptPublicKey: SdkScriptPublicKey }[];
+  lockTime: bigint;
+  subnetworkId: Hex;
+  gas: bigint;
+  payload: Hex;
 }
 
 export interface SdkPaymentOutput {
@@ -147,10 +168,12 @@ export interface KaspaSdk {
   Address: new (address: string) => SdkAddress;
   ScriptBuilder: new () => SdkScriptBuilder;
   ScriptPublicKey: new (version: number, script: Hex) => SdkScriptPublicKey;
+  Transaction: new (init: SdkTransactionInit) => SdkTransaction;
   Opcodes: Record<string, number>;
   SighashType: { All: number };
   payToScriptHashScript(redeemScript: Hex | Uint8Array): SdkScriptPublicKey;
   payToAddressScript(address: string | SdkAddress): SdkScriptPublicKey;
+  payToScriptHashSignatureScript(redeemScript: Hex | Uint8Array, signature: Hex | Uint8Array): Hex;
   addressFromScriptPublicKey(spk: SdkScriptPublicKey | Hex, network: string): SdkAddress | undefined;
   createTransaction(
     utxos: SdkUtxoEntry[],

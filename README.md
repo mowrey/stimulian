@@ -33,6 +33,8 @@ To use it on a client project, copy `examples/workflows/` into the client repo's
 the verifier key as the `STIMULI_VERIFIER_KEY` secret.
 
 Build a milestone's Kaspa escrow address with `node src/cli.ts escrow` (testnet only; mainnet is refused).
+`--escrow stimuli` builds the SilverScript `StimuliEscrow` instead (ADR 0002, behind a flag), and
+`escrow-compare` checks it binds the same terms as the P2SH escrow.
 The verifier's escrow key is a secp256k1 Schnorr key (`escrow-keygen`), separate from its Ed25519
 proof key, which attests it (`attest-escrow-key`, `verify-escrow-key`); proofs name the attested key
 (`prove --escrow-attestation`) and the verifier co-signs only for an attested key.

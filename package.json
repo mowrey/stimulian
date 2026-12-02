@@ -21,7 +21,9 @@
     "sdn:update": "node scripts/update-ofac-sdn.ts",
     "sdn:check": "node scripts/check-sdn-freshness.ts",
     "sdk:fetch": "node scripts/fetch-kaspa-sdk.ts",
-    "testnet": "node scripts/testnet-escrow.ts"
+    "testnet": "node scripts/testnet-escrow.ts",
+    "silverc:fetch": "node scripts/fetch-silverc.ts",
+    "silverc:compile": "node scripts/compile-stimuli-escrow.ts"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
