@@ -23,7 +23,10 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { attestEscrowKey } from "../src/attestation.ts";
 import { encodeAddress, PREFIX, VERSION } from "../src/kaspa/address.ts";
+import { generateEscrowKey, loadEscrowKey } from "../src/kaspa/escrow-key.ts";
+import { generateVerifierKey } from "../src/proof.ts";
 import { blake2b } from "../src/kaspa/blake2b.ts";
 import { buildEscrow, buildRedeemScript, refundSignatureScript, releaseSignatureScript, type EscrowParams } from "../src/kaspa/escrow.ts";
 import { disassemble, hex, OP, ScriptBuilder } from "../src/kaspa/script.ts";
@@ -318,7 +321,14 @@ function releaseRequest(p: ReturnType<typeof parties>, k: KaspaSdk, to = p.contr
   return { ...probe, outputs: [{ address: to, amountSompi: ESCROW_UTXO.amountSompi - fee }] };
 }
 
-const PROOF = { valid: true, specSha256: SPEC };
+// The verifier's Ed25519 proof key attests its escrow key (issue #30); the
+// co-signer trusts only that proof key.
+const PROOF_KEY = generateVerifierKey();
+const TRUST = { trustedProofKeys: [PROOF_KEY.publicKey] };
+const attested = (p: ReturnType<typeof parties>) => ({
+  proof: { valid: true, specSha256: SPEC, verifierEscrowKey: p.params.verifierPubKey },
+  escrowKeyAttestation: attestEscrowKey(p.params.verifierPubKey, NET, PROOF_KEY.privatePem),
+});
 
 test("release: contractor + verifier co-sign; signature script is <sig_contractor> <sig_verifier> OP_1 <redeem>", { skip }, () => {
   const k = sdk();
@@ -333,12 +343,19 @@ test("release: contractor + verifier co-sign; signature script is <sig_contracto
   assert.deepEqual(transactionPayments(k, NET, tx), [{ address: p.contractorAddress, amountSompi: ESCROW_UTXO.amountSompi - feeSompi }]);
 
   const sigContractor = signEscrowInput(k, tx, p.params, "contractor", p.contractor);
-  const sigVerifier = verifierCosign(k, tx, p.params, p.verifier, {
-    cosignWith: "contractor",
-    contractorAddress: p.contractorAddress,
-    clientAddress: p.clientAddress,
-    proof: PROOF,
-  });
+  const sigVerifier = verifierCosign(
+    k,
+    tx,
+    p.params,
+    p.verifier,
+    {
+      cosignWith: "contractor",
+      contractorAddress: p.contractorAddress,
+      clientAddress: p.clientAddress,
+      ...attested(p),
+    },
+    TRUST,
+  );
   for (const s of [sigContractor, sigVerifier]) assert.match(s, /^[0-9a-f]{128}01$/);
   assert.notEqual(sigContractor, sigVerifier);
 
@@ -448,21 +465,71 @@ test("release: the verifier refuses without a valid proof, or when an output pay
   const k = sdk();
   const p = parties(k);
   const { tx } = buildReleaseTransaction(k, releaseRequest(p, k));
-  const base = { cosignWith: "contractor" as const, contractorAddress: p.contractorAddress, clientAddress: p.clientAddress };
-  assert.throws(() => verifierCosign(k, tx, p.params, p.verifier, base), /needs a valid milestone proof/);
+  const { proof, escrowKeyAttestation } = attested(p);
+  const base = {
+    cosignWith: "contractor" as const,
+    contractorAddress: p.contractorAddress,
+    clientAddress: p.clientAddress,
+    escrowKeyAttestation,
+  };
+  assert.throws(() => verifierCosign(k, tx, p.params, p.verifier, base, TRUST), /needs a valid milestone proof/);
   assert.throws(
-    () => verifierCosign(k, tx, p.params, p.verifier, { ...base, proof: { valid: true, specSha256: "0".repeat(64) } }),
+    () => verifierCosign(k, tx, p.params, p.verifier, { ...base, proof: { ...proof, specSha256: "0".repeat(64) } }, TRUST),
     /different spec/,
   );
   // A release to the verifier's own address: the policy reads the real outputs.
   const { tx: toVerifier } = buildReleaseTransaction(k, releaseRequest(p, k, p.verifierAddress));
   assert.throws(
-    () => verifierCosign(k, toVerifier, p.params, p.verifier, { ...base, proof: PROOF }, { operatorAddresses: [p.verifierAddress] }),
+    () => verifierCosign(k, toVerifier, p.params, p.verifier, { ...base, proof }, { ...TRUST, operatorAddresses: [p.verifierAddress] }),
     /operator address/,
   );
   assert.throws(
-    () => verifierCosign(k, toVerifier, p.params, p.verifier, { ...base, proof: PROOF }),
+    () => verifierCosign(k, toVerifier, p.params, p.verifier, { ...base, proof }, TRUST),
     /neither the agreed contractor nor client/,
+  );
+});
+
+test("escrow key (issue #30): the SDK derives the same x-only key as node:crypto for generated verifier keys", { skip }, () => {
+  const k = sdk();
+  for (let i = 0; i < 64; i++) {
+    const g = generateEscrowKey();
+    const loaded = loadEscrowKey(g.privatePem);
+    assert.equal(new k.PrivateKey(loaded.privateKeyHex).toKeypair().xOnlyPublicKey, g.xOnlyPublicKey, `key ${i}`);
+  }
+});
+
+test("release (issue #30): the verifier co-signs only for an escrow whose verifier key its proof key attested", { skip }, () => {
+  const k = sdk();
+  // A verifier escrow key generated and loaded the way `stimulian escrow-keygen` does, signed with by the SDK.
+  const g = loadEscrowKey(generateEscrowKey().privatePem);
+  const verifier = new k.PrivateKey(g.privateKeyHex);
+  const base = parties(k);
+  const params: EscrowParams = { ...base.params, verifierPubKey: g.xOnlyPublicKey };
+  const p = { ...base, verifier, params, escrow: buildEscrow(params) };
+  const { tx } = buildReleaseTransaction(k, releaseRequest(p, k));
+  const req = { cosignWith: "contractor" as const, contractorAddress: p.contractorAddress, clientAddress: p.clientAddress };
+  const ok = attested(p);
+  assert.match(verifierCosign(k, tx, p.params, p.verifier, { ...req, ...ok }, TRUST), /^[0-9a-f]{128}01$/);
+
+  // No trusted proof key, no attestation, or an attestation of another key: refused before any signing.
+  assert.throws(() => verifierCosign(k, tx, p.params, p.verifier, { ...req, ...ok }), /no trusted verifier proof key/);
+  assert.throws(() => verifierCosign(k, tx, p.params, p.verifier, { ...req, proof: ok.proof }, TRUST), /has no attestation/);
+  const elsewhere = attested(base); // attests the fixture verifier key, not this escrow's
+  assert.throws(
+    () =>
+      verifierCosign(k, tx, p.params, p.verifier, { ...req, proof: ok.proof, escrowKeyAttestation: elsewhere.escrowKeyAttestation }, TRUST),
+    /escrow key attestation: attests escrow key/,
+  );
+  // A proof that authorises another escrow key is refused even with a good attestation.
+  assert.throws(
+    () => verifierCosign(k, tx, p.params, p.verifier, { ...req, ...ok, proof: elsewhere.proof }, TRUST),
+    /proof authorises a different escrow key/,
+  );
+  // An attestation by an untrusted proof key.
+  const foreign = attestEscrowKey(g.xOnlyPublicKey, NET, generateVerifierKey().privatePem);
+  assert.throws(
+    () => verifierCosign(k, tx, p.params, p.verifier, { ...req, proof: ok.proof, escrowKeyAttestation: foreign }, TRUST),
+    /attesting proof key is not trusted/,
   );
 });
 

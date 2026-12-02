@@ -95,9 +95,11 @@ matters ([aspectron.org](https://aspectron.org/en/projects/kaspa-wasm.html)).
 
 ## Open items (not solved by this ADR)
 
-- **Verifier Schnorr key.** The verifier still needs a secp256k1 Schnorr escrow
-  key, attested by its Ed25519 proof key, with custody per
-  [key-custody.md](../key-custody.md). Not done.
+- **Verifier Schnorr key.** Done (issue #30) for testnet: `stimulian
+  escrow-keygen` makes a secp256k1 key with node:crypto (no hand-rolled curve
+  code; signing stays in the SDK), the Ed25519 proof key attests it
+  (`src/attestation.ts`), and the co-signing policy requires that attestation.
+  Mainnet custody per [key-custody.md](../key-custody.md) is still open.
 - **KIP-10 introspection on mainnet.** Whether Kaspa's introspection opcodes are
   usable on mainnet, so the script itself could enforce the payout address and
   amount, is unconfirmed. Until it is, payout correctness rests on the verifier's
@@ -162,6 +164,9 @@ dependency.
 - `src/kaspa/blake2b.ts`, `src/kaspa/address.ts`, `src/kaspa/script.ts`,
   `src/kaspa/escrow.ts`, `src/kaspa/policy.ts`, and `src/compliance/gates.ts`.
 - `src/proof.ts` where a proof's digest is what the verifier co-signs.
+- `src/attestation.ts` and `src/kaspa/escrow-key.ts` (issue #30): the escrow key
+  attestation format and checks, and how the verifier's secp256k1 key is
+  generated and loaded.
 - The SDK integration code (once written): which SDK calls are used, what is
   passed in, and how the pinned build is verified.
 - Out of scope: the SDK's own internals (relied on as the reference

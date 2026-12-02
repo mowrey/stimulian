@@ -333,20 +333,25 @@ export function transactionPayments(sdk: KaspaSdk, network: Network, tx: SdkTran
 
 /**
  * The verifier's co-signature on a release. Runs the verifier policy
- * (src/kaspa/policy.ts) against the transaction's ACTUAL outputs, not the
- * outputs the requester claims, and signs only if it allows the release.
+ * (src/kaspa/policy.ts) against the transaction's ACTUAL outputs and the
+ * escrow's ACTUAL verifier key, not what the requester claims, and signs only
+ * if it allows the release. `policy.trustedProofKeys` (the verifier's own
+ * Ed25519 proof keys) must include the key that attested the escrow key.
  */
 export function verifierCosign(
   sdk: KaspaSdk,
   tx: SdkTransaction,
   params: EscrowParams,
   key: SdkPrivateKey,
-  request: Omit<CosignRequest, "outputs" | "network" | "specSha256">,
+  request: Omit<CosignRequest, "outputs" | "network" | "specSha256" | "verifierEscrowKey">,
   policy: Omit<CosignPolicy, "allowMainnet" | "gates"> = {},
 ): string {
   if (tx.lockTime !== 0n) throw new Error("verifier co-signs releases only (lock time 0)");
   const outputs = transactionPayments(sdk, params.network, tx);
-  const decision = verifierCosignDecision({ ...request, network: params.network, specSha256: params.specSha256, outputs }, policy);
+  const decision = verifierCosignDecision(
+    { ...request, network: params.network, specSha256: params.specSha256, verifierEscrowKey: params.verifierPubKey, outputs },
+    policy,
+  );
   if (!decision.allow) throw new Error(`verifier policy refused to co-sign: ${decision.reasons.join("; ")}`);
   return signEscrowInput(sdk, tx, params, "verifier", key);
 }

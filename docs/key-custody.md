@@ -8,10 +8,66 @@ The verifier holds two kinds of key:
 
 | Key | What it does | Code |
 | --- | --- | --- |
-| **Escrow co-signing key** (Kaspa, 32-byte x-only Schnorr) | One of the three keys in each 2-of-3 escrow. With one other party it can move funds, so it is the key that matters most. | `src/kaspa/escrow.ts`, `src/kaspa/policy.ts` |
-| **Proof-signing key** (Ed25519) | Signs milestone proofs (`stimulian prove`) that the co-signer checks before signing a release. | `src/proof.ts`, `STIMULI_VERIFIER_KEY` in client CI |
+| **Escrow co-signing key** (Kaspa, secp256k1, 32-byte x-only Schnorr) | One of the three keys in each 2-of-3 escrow (the verifier `pubkey` in `contracts/stimuli-escrow.sil`). With one other party it can move funds, so it is the key that matters most. | `src/kaspa/escrow-key.ts`, `src/kaspa/escrow.ts`, `src/kaspa/policy.ts` |
+| **Proof-signing key** (Ed25519) | Signs milestone proofs (`stimulian prove`) that the co-signer checks before signing a release, and attests the escrow co-signing key. | `src/proof.ts`, `src/attestation.ts`, `STIMULI_VERIFIER_KEY` in client CI |
 
-The verifier never holds, receives or derives a client's or contractor's key.
+The two are separate keys of different types and are never derived from each
+other; `loadEscrowKey` refuses an Ed25519 key and the proof code refuses a
+secp256k1 key. The verifier never holds, receives or derives a client's or
+contractor's key.
+
+## How the two keys are linked (issue #30)
+
+Clients and contractors trust the verifier by its proof key (`--trusted-key`).
+The escrow holds the other key. The link is an **escrow key attestation**
+(`stimuli.escrow-key-attestation/v1`, `src/attestation.ts`): the proof key signs
+(Ed25519, over the canonical JSON) a statement naming
+
+- the escrow key (`escrowPublicKey`, x-only hex) and its type
+  (`secp256k1-schnorr-xonly`),
+- the network (`kaspa-testnet-10` / `kaspa-testnet-11`; mainnet is refused
+  under `src/compliance/gates.ts`),
+- the purpose (`kaspa-escrow-cosign`), the attesting proof key and the time.
+
+Anyone can check it offline with `stimulian verify-escrow-key` (node:crypto
+only, no Kaspa SDK). Attesting needs only the escrow **public** key, so the
+escrow private key can stay on its device. The attestation is the proof-key
+holder's statement that the key is theirs; it is not a proof that they hold
+the escrow private key.
+
+Where it is checked:
+
+- **Proofs.** `prove --escrow-attestation <file>` puts the attested key in the
+  signed payload (`verifierEscrowKey`) and ships the attestation with the proof,
+  so a proof names the escrow key it authorises. `verify-proof` checks the
+  attestation is from the proof's own key and for the payout network;
+  `--escrow-pubkey` also requires the proof to name a given escrow's key.
+  Proofs without an escrow key (older ones) still verify, but cannot pass that
+  check and cannot release funds.
+- **Escrow creation.** `escrow --verifier-attestation <file> --trusted-key
+  <proof key>` refuses a `--verifier-key` that is not the attested one, so the
+  client and contractor can confirm the verifier slot before funding. Without
+  it the CLI warns.
+- **Co-signing.** The policy (`src/kaspa/policy.ts`, rule 6) refuses unless the
+  escrow's actual verifier key is attested, for this network, by one of the
+  verifier's own trusted proof keys (`cosign-check --trusted-key`), and, for a
+  contractor release, the proof names that same key. `verifierCosign` takes
+  the key from the escrow, never from the requester.
+
+Testnet commands:
+
+```bash
+node src/cli.ts escrow-keygen --out escrow-key.pem          # 0600; prints the x-only key
+node src/cli.ts attest-escrow-key --key verifier.pem \
+  --escrow-pubkey <x-only hex> --network kaspa-testnet-10 --out escrow-key-attestation.json
+node src/cli.ts verify-escrow-key --attestation escrow-key-attestation.json --trusted-key <proof public key>
+```
+
+The escrow key file is a PKCS#8 PEM; the Kaspa SDK signs with it
+(`loadEscrowKey(pem).privateKeyHex` → `new sdk.PrivateKey(...)`), never our
+code (ADR 0001). An attestation is public and can be committed next to the
+spec (`.stimuli/escrow-key-attestation.json`, picked up by the example proof
+workflow).
 
 ## Testnet (today)
 
@@ -63,9 +119,13 @@ well). Before that gate may change, every item below must be true:
 
 **Planned rotation (testnet every 90 days; mainnet per device policy):**
 1. Generate the new key in the target environment (`stimulian keygen` for proof
-   keys; a new device account or derivation branch for co-signing keys).
+   keys; `stimulian escrow-keygen` on testnet, a new device account or
+   derivation branch on mainnet, for co-signing keys).
 2. Publish the new public key in the trusted key list; keep the old key valid
-   only for escrows that already bound it.
+   only for escrows that already bound it. A new escrow key needs a new
+   attestation (`attest-escrow-key`); a new proof key re-attests the escrow
+   keys still in use, since attestations from a retired proof key stop being
+   trusted when it leaves the list.
 3. New escrows bind only the new key. Retire the old key when its last escrow
    settles or refunds, and record the date.
 
@@ -73,6 +133,9 @@ well). Before that gate may change, every item below must be true:
 1. Stop co-signing immediately with the affected key (and, on mainnet, with the
    device) until the review below is done.
 2. Remove the key from every trusted list and revoke any CI secret holding it.
+   A removed proof key also invalidates every escrow key attestation it made,
+   so the co-signer refuses those escrows until a trusted key re-attests. A
+   compromised escrow key is never re-attested.
 3. For each open escrow bound to the key, tell both parties in writing. They can
    always settle together without the verifier (client + contractor), and the
    client can always take funds back after the refund deadline; the verifier key

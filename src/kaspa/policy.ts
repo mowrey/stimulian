@@ -23,11 +23,17 @@
 //      gate in src/compliance/gates.ts is set (it is false: testnet-only).
 //   5. Refuse if any party or output address is on the operator's sanctions
 //      denylist (src/compliance/screening.ts).
+//   6. Only co-sign for an escrow whose verifier key is one the verifier's own
+//      (trusted) Ed25519 proof key attested, for this network and purpose
+//      (src/attestation.ts, issue #30). A contractor release also needs the
+//      proof to name that same escrow key. Otherwise anyone could put an
+//      arbitrary key in the verifier slot and present it as the verifier's.
 // The verifier never needs, and must never hold, the client's or contractor's
 // private keys.
 import { decodeAddress, PREFIX, type Network } from "./address.ts";
 import { normalizeAddress, screenAddresses } from "../compliance/screening.ts";
 import { mainnetAllowed, type LegalGates } from "../compliance/gates.ts";
+import { verifyEscrowKeyAttestation, type EscrowKeyAttestation } from "../attestation.ts";
 
 export const PLATFORM_FEE_FROM_ESCROW = false as const;
 
@@ -43,13 +49,23 @@ export interface CosignRequest {
   outputs: TxOutput[];
   contractorAddress: string; // agreed payout address
   clientAddress?: string; // agreed refund / change address
-  proof?: { valid: boolean; specSha256: string };
+  // The verifier key in the escrow script (32-byte x-only Schnorr, hex): the
+  // key that would sign. Take it from the escrow, never from the requester
+  // (verifierCosign in ./transactions.ts does).
+  verifierEscrowKey: string;
+  // The proof key's attestation of verifierEscrowKey (src/attestation.ts).
+  escrowKeyAttestation?: EscrowKeyAttestation;
+  // A checked proof (verifyProof): valid, its spec, and the escrow key it names.
+  proof?: { valid: boolean; specSha256: string; verifierEscrowKey?: string };
   disputeResolutionId?: string; // required for client + verifier
 }
 
 export interface CosignPolicy {
   operatorAddresses?: Iterable<string>; // verifier / Stimuli addresses: never paid from escrow
   denylist?: ReadonlySet<string>;
+  // The verifier's own Ed25519 proof keys (SPKI base64) whose escrow key
+  // attestations it accepts. Required: with none, nothing is co-signed.
+  trustedProofKeys?: Iterable<string>;
   allowMainnet?: boolean;
   gates?: LegalGates; // defaults to LEGAL_GATES (mainnet locked)
 }
@@ -96,9 +112,29 @@ export function verifierCosignDecision(req: CosignRequest, policy: CosignPolicy 
     for (const h of r.hits) reasons.push(`sanctions screening hit: ${h}`);
   }
 
+  const trusted = [...(policy.trustedProofKeys ?? [])];
+  const escrowKey = typeof req.verifierEscrowKey === "string" ? req.verifierEscrowKey.toLowerCase() : "";
+  if (!/^[0-9a-f]{64}$/.test(escrowKey)) reasons.push("verifierEscrowKey must be the escrow's 32-byte x-only verifier key in hex");
+  else if (trusted.length === 0) reasons.push("no trusted verifier proof key is configured to check the escrow key attestation");
+  else if (!req.escrowKeyAttestation) reasons.push("the escrow's verifier key has no attestation from the verifier's proof key");
+  else {
+    const att = verifyEscrowKeyAttestation(req.escrowKeyAttestation, {
+      trustedKeys: trusted,
+      escrowPublicKey: escrowKey,
+      network: req.network,
+    });
+    for (const r of att.reasons) reasons.push(`escrow key attestation: ${r}`);
+  }
+
   if (req.cosignWith === "contractor") {
     if (!req.proof?.valid) reasons.push("contractor release needs a valid milestone proof");
     else if (req.proof.specSha256 !== req.specSha256) reasons.push("proof is for a different spec than the escrow is bound to");
+    else if (req.proof.verifierEscrowKey?.toLowerCase() !== escrowKey)
+      reasons.push(
+        req.proof.verifierEscrowKey === undefined
+          ? "proof does not name the verifier's escrow key"
+          : "proof authorises a different escrow key than the escrow's verifier key",
+      );
     if (!req.outputs.some((o) => normalizeAddress(o.address) === contractor))
       reasons.push("contractor release must pay the contractor address");
   } else if (req.cosignWith === "client") {

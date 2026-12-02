@@ -278,7 +278,10 @@ async function main(): Promise<void> {
 
     if (cmd === "release") {
       const proof = JSON.parse(readFileSync(need("proof", values.proof), "utf8")) as MilestoneProof;
-      const check = verifyProof(proof, { trustedKeys: [need("trusted-key", values["trusted-key"])] });
+      const trusted = need("trusted-key", values["trusted-key"]);
+      // The proof must name this escrow's verifier key and carry the proof key's
+      // attestation of it (issue #30; `stimulian attest-escrow-key`, then `prove --escrow-attestation`).
+      const check = verifyProof(proof, { trustedKeys: [trusted], escrowKey: params.verifierPubKey });
       if (!check.valid) throw new Error(`proof is not valid: ${check.reasons.join("; ")}`);
       const utxo = await findEscrowUtxo(rpc, s);
       const probe: SpendRequest = {
@@ -302,9 +305,10 @@ async function main(): Promise<void> {
           cosignWith: "contractor",
           contractorAddress: addr("contractor"),
           clientAddress: addr("client"),
-          proof: { valid: true, specSha256: proof.payload.specSha256 },
+          proof: { valid: true, specSha256: proof.payload.specSha256, verifierEscrowKey: proof.payload.verifierEscrowKey },
+          escrowKeyAttestation: proof.escrowKeyAttestation,
         },
-        { denylist: new Set(loadBundledSdnList().denylist) },
+        { denylist: new Set(loadBundledSdnList().denylist), trustedProofKeys: [trusted] },
       );
       finalizeRelease(tx, s.escrow, { contractor: contractorSig, verifier: verifierSig });
       const { transactionId } = await rpc.submitTransaction({ transaction: tx, allowOrphan: false });

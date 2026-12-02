@@ -33,6 +33,9 @@ To use it on a client project, copy `examples/workflows/` into the client repo's
 the verifier key as the `STIMULI_VERIFIER_KEY` secret.
 
 Build a milestone's Kaspa escrow address with `node src/cli.ts escrow` (testnet only; mainnet is refused).
+The verifier's escrow key is a secp256k1 Schnorr key (`escrow-keygen`), separate from its Ed25519
+proof key, which attests it (`attest-escrow-key`, `verify-escrow-key`); proofs name the attested key
+(`prove --escrow-attestation`) and the verifier co-signs only for an attested key.
 Funding, release and refund transactions are built and signed with the official Kaspa WASM SDK,
 pinned by checksum and fetched with `npm run sdk:fetch` (not committed; only the transaction code
 and its tests need it). The manual testnet-10 run is in [docs/testnet-runbook.md](docs/testnet-runbook.md).

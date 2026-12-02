@@ -40,11 +40,18 @@ jobs:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           umask 077 && printf '%s' "$VERIFIER_KEY" > "$RUNNER_TEMP/key.pem"
+          # The verifier's escrow key attestation, if agreed (committed with the spec):
+          # the proof then names the escrow key it authorises (docs/key-custody.md).
+          ATTEST=()
+          if [ -f agreed/.stimuli/escrow-key-attestation.json ]; then
+            ATTEST=(--escrow-attestation agreed/.stimuli/escrow-key-attestation.json)
+          fi
           node stimulian/src/cli.ts prove \
             --spec agreed/.stimuli/milestone.json \
             --repo-dir delivered \
             --commit "$HEAD_SHA" \
             --key "$RUNNER_TEMP/key.pem" \
+            "${ATTEST[@]}" \
             --out proof.json
       - uses: actions/upload-artifact@v4
         if: always()
