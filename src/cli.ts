@@ -5,7 +5,10 @@ import { checkAll } from "./criteria.ts";
 import { buildPayload, generateVerifierKey, proofPublicKey, signProof, verifyProof, type MilestoneProof } from "./proof.ts";
 import { attestEscrowKey, isNetwork, verifyEscrowKeyAttestation, type EscrowKeyAttestation } from "./attestation.ts";
 import { generateEscrowKey, isXOnlyPublicKey } from "./kaspa/escrow-key.ts";
-import { buildEscrow, checkRefundLockTime, parseLockTime } from "./kaspa/escrow.ts";
+import { buildEscrow, checkRefundLockTime, LOCK_TIME_THRESHOLD, parseLockTime, type Escrow } from "./kaspa/escrow.ts";
+import { buildStimuliEscrow, compareEscrowTerms, p2shTermsFromRedeemScript, type StimuliEscrowParams } from "./kaspa/stimuli-escrow.ts";
+import { DEFAULT_FEE_RESERVE_SOMPI, stimuliFundingAmount } from "./kaspa/stimuli-transactions.ts";
+import type { Network } from "./kaspa/address.ts";
 import { verifierCosignDecision, type CosignRequest } from "./kaspa/policy.ts";
 import { loadBundledSdnList, loadDenylist, MAX_LIST_AGE_DAYS, WARN_LIST_AGE_DAYS } from "./compliance/screening.ts";
 import { cascadeReport, simulateCascade } from "./model/cascade.ts";
@@ -28,7 +31,13 @@ const USAGE = `stimulian — Stimuli Network milestone verifier
   escrow        --spec <milestone.json> --client-key <hex> --contractor-key <hex> --verifier-key <hex>
                 --refund-after <DAA score | ISO date> [--current-daa <score>]
                 [--verifier-attestation <attestation.json> [--trusted-key <base64>]...]
+                [--escrow p2sh|stimuli]  (default p2sh; stimuli = StimuliEscrow, ADR 0002, also needs
+                 --client-address <kaspatest:> --contractor-address <kaspatest:> [--fee-reserve <sompi>],
+                 and an ISO date for --refund-after)
                 (keys: 32-byte x-only Schnorr, hex; testnet only)
+  escrow-compare  the escrow options with --client-address/--contractor-address [--p2sh-escrow <escrow.json>]
+                (StimuliEscrow vs the P2SH escrow for the same milestone: parties, spec, network, amount,
+                 refund deadline, read back from both scripts; exit 0 = same terms)
   cosign-check  --request <cosign.json> --trusted-key <base64>... [--denylist <file>] [--operator <address>]...
                 (verifier policy check before co-signing a release; exit 0 = allowed.
                  The request's verifierEscrowKey must be attested (escrowKeyAttestation) by a --trusted-key.
@@ -62,6 +71,11 @@ const { positionals, values } = parseArgs({
     network: { type: "string" },
     "refund-after": { type: "string" },
     "current-daa": { type: "string" },
+    escrow: { type: "string", default: "p2sh" },
+    "client-address": { type: "string" },
+    "contractor-address": { type: "string" },
+    "fee-reserve": { type: "string" },
+    "p2sh-escrow": { type: "string" },
     request: { type: "string" },
     denylist: { type: "string" },
     operator: { type: "string", multiple: true },
@@ -88,6 +102,11 @@ function escrowPubKey(v: string | undefined): string {
   const k = need("escrow-pubkey", v).toLowerCase();
   if (!isXOnlyPublicKey(k)) throw new Error("--escrow-pubkey must be a 32-byte x-only public key in hex");
   return k;
+}
+
+function sompi(name: string, v: string): string {
+  if (!/^\d+$/.test(v)) throw new Error(`--${name} must be an integer number of sompi`);
+  return v;
 }
 
 function need(name: string, v: string | undefined): string {
@@ -192,7 +211,9 @@ async function main(): Promise<number> {
     return res.valid ? 0 : 1;
   }
 
-  if (cmd === "escrow") {
+  if (cmd === "escrow" || cmd === "escrow-compare") {
+    const kind = values.escrow;
+    if (kind !== "p2sh" && kind !== "stimuli") throw new Error(`--escrow must be p2sh or stimuli (got ${kind})`);
     const spec = loadSpec(need("spec", values.spec));
     const refundLockTime = parseLockTime(need("refund-after", values["refund-after"]));
     const currentDaa = values["current-daa"];
@@ -213,16 +234,76 @@ async function main(): Promise<number> {
         "warning: --verifier-key is not checked against an attestation (--verifier-attestation); the verifier will not co-sign for an unattested key",
       );
     }
-    const escrow = buildEscrow({
+    const parties = {
       specSha256: specHash(spec),
       clientPubKey: need("client-key", values["client-key"]),
       contractorPubKey: need("contractor-key", values["contractor-key"]),
       verifierPubKey,
-      refundLockTime,
       network: spec.payout.network,
-    });
-    console.log(JSON.stringify({ milestoneId: spec.id, amountSompi: spec.payout.amountSompi, ...escrow }, null, 2));
-    return 0;
+    };
+    const stimuliParams = (): StimuliEscrowParams => {
+      if (refundLockTime < LOCK_TIME_THRESHOLD) {
+        throw new Error("StimuliEscrow's refund deadline is a Unix time (tx.time): pass an ISO date to --refund-after, not a DAA score");
+      }
+      return {
+        ...parties,
+        clientPayoutAddress: need("client-address", values["client-address"]),
+        contractorPayoutAddress: need("contractor-address", values["contractor-address"]),
+        principalSompi: BigInt(spec.payout.amountSompi),
+        refundAtMs: refundLockTime,
+      };
+    };
+    const feeReserve =
+      values["fee-reserve"] === undefined ? DEFAULT_FEE_RESERVE_SOMPI : BigInt(sompi("fee-reserve", values["fee-reserve"]));
+
+    if (cmd === "escrow" && kind === "p2sh") {
+      const escrow = buildEscrow({ ...parties, refundLockTime });
+      console.log(JSON.stringify({ milestoneId: spec.id, amountSompi: spec.payout.amountSompi, ...escrow }, null, 2));
+      return 0;
+    }
+    const sp = stimuliParams();
+    const stimuli = buildStimuliEscrow(sp);
+    if (cmd === "escrow") {
+      const fundingAmountSompi = stimuliFundingAmount(sp, feeReserve).toString();
+      const out = { milestoneId: spec.id, escrow: "stimuli", amountSompi: spec.payout.amountSompi, fundingAmountSompi, ...stimuli };
+      console.log(JSON.stringify(out, null, 2));
+      console.error(
+        `note: fund exactly ${fundingAmountSompi} sompi (principal + ${feeReserve} fee reserve); every entry pays exactly the principal`,
+      );
+      return 0;
+    }
+
+    // escrow-compare
+    let p2sh: { network: Network; redeemScript: string; amountSompi: string; address: string };
+    if (values["p2sh-escrow"]) {
+      const raw = JSON.parse(readFileSync(values["p2sh-escrow"], "utf8")) as Partial<Escrow> & { amountSompi?: string; escrow?: string };
+      if (raw.escrow === "stimuli" || typeof raw.redeemScript !== "string" || typeof raw.network !== "string") {
+        throw new Error("--p2sh-escrow must be the JSON `stimulian escrow` prints for a P2SH escrow");
+      }
+      p2sh = {
+        network: raw.network,
+        redeemScript: raw.redeemScript,
+        amountSompi: sompi("p2sh escrow amountSompi", String(raw.amountSompi ?? "")),
+        address: String(raw.address),
+      };
+    } else {
+      p2sh = { ...buildEscrow({ ...parties, refundLockTime }), amountSompi: spec.payout.amountSompi };
+    }
+    const comparison = compareEscrowTerms(
+      { network: p2sh.network, amountSompi: BigInt(p2sh.amountSompi), ...p2shTermsFromRedeemScript(p2sh.redeemScript) },
+      stimuli,
+    );
+    console.log(
+      JSON.stringify({ milestoneId: spec.id, p2shAddress: p2sh.address, stimuliAddress: stimuli.address, ...comparison }, null, 2),
+    );
+    if (!comparison.same)
+      console.error(
+        `terms differ: ${comparison.terms
+          .filter((t) => !t.same)
+          .map((t) => t.term)
+          .join(", ")}`,
+      );
+    return comparison.same ? 0 : 1;
   }
 
   if (cmd === "cosign-check") {

@@ -153,10 +153,29 @@ export interface BuiltTransaction {
  */
 export function buildFundingTransaction(sdk: KaspaSdk, req: FundingRequest): BuiltTransaction {
   checkEscrow(sdk, req.escrow, req.params);
-  assertTestnetAddress(req.changeAddress, "change address");
-  if (req.amountSompi <= 0n) throw new Error("funding amount must be positive");
-  if (req.utxos.length === 0) throw new Error("funding needs at least one UTXO");
-  const entries: SdkUtxoEntry[] = req.utxos.map((u, i) => {
+  return buildPaymentFromUtxos(sdk, req.escrow.network, req.escrow.address, req.amountSompi, req.utxos, req.changeAddress);
+}
+
+/**
+ * The funding step for any escrow address (P2SH escrow here, StimuliEscrow in
+ * ./stimuli-transactions.ts): one output of `amountSompi` to `toAddress`, change
+ * to `changeAddress`, the SDK's minimum fee. The caller checks `toAddress` is the
+ * escrow it means.
+ */
+export function buildPaymentFromUtxos(
+  sdk: KaspaSdk,
+  network: Network,
+  toAddress: string,
+  amountSompi: bigint,
+  utxos: P2pkUtxo[],
+  changeAddress: string,
+): BuiltTransaction {
+  sdkNetworkId(network);
+  assertTestnetAddress(toAddress, "escrow address");
+  assertTestnetAddress(changeAddress, "change address");
+  if (amountSompi <= 0n) throw new Error("funding amount must be positive");
+  if (utxos.length === 0) throw new Error("funding needs at least one UTXO");
+  const entries: SdkUtxoEntry[] = utxos.map((u, i) => {
     assertTestnetAddress(u.address, `funding UTXO ${i}`);
     return {
       address: u.address,
@@ -167,20 +186,20 @@ export function buildFundingTransaction(sdk: KaspaSdk, req: FundingRequest): Bui
       isCoinbase: false,
     };
   });
-  const total = sum(req.utxos.map((u) => u.amountSompi));
+  const total = sum(utxos.map((u) => u.amountSompi));
   const build = (change: bigint): SdkTransaction => {
-    const outs = [{ address: req.escrow.address, amount: req.amountSompi }];
-    if (change > 0n) outs.push({ address: req.changeAddress, amount: change });
+    const outs = [{ address: toAddress, amount: amountSompi }];
+    if (change > 0n) outs.push({ address: changeAddress, amount: change });
     return sdk.createTransaction(entries, outs, 0n, "", P2PK_SIG_OP_COUNT);
   };
   // Mass (and so the fee) depends on the change value (storage mass), so size
   // the fee on the real change amount and confirm it still covers itself.
-  let fee = feeWithPlaceholderSigs(sdk, req.escrow.network, build(total - req.amountSompi));
+  let fee = feeWithPlaceholderSigs(sdk, network, build(total - amountSompi));
   for (let i = 0; i < 3; i++) {
-    const change = total - req.amountSompi - fee;
-    if (change < 0n) throw new Error(`UTXOs hold ${total} sompi; need ${req.amountSompi + fee} (amount + fee)`);
+    const change = total - amountSompi - fee;
+    if (change < 0n) throw new Error(`UTXOs hold ${total} sompi; need ${amountSompi + fee} (amount + fee)`);
     const tx = build(change);
-    const need = feeWithPlaceholderSigs(sdk, req.escrow.network, tx);
+    const need = feeWithPlaceholderSigs(sdk, network, tx);
     if (need <= fee) return { tx, feeSompi: paidFee(tx, total) };
     fee = need;
   }

@@ -1,0 +1,99 @@
+{
+  "schema": "stimuli.silverc-artifact/v1",
+  "contract": "StimuliEscrow",
+  "source": "contracts/stimuli-escrow.sil",
+  "sourceSha256": "8a021b7727e3d525c6f3573e22b32fad50b8aa172f3cd6e4e2bc97ca2e7c88a2",
+  "compiler": {
+    "repository": "kaspanet/silverscript",
+    "releaseTag": "v1.0.0",
+    "commit": "3ed973335b59269293564805cc2c58a14595ec03",
+    "languageVersion": "0.1.0",
+    "schemaVersion": 1
+  },
+  "constructorArgs": [
+    {
+      "kind": "bytes",
+      "hex": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+    },
+    {
+      "kind": "bytes",
+      "hex": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
+    },
+    {
+      "kind": "bytes",
+      "hex": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+    },
+    {
+      "kind": "bytes",
+      "hex": "000020d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1ac"
+    },
+    {
+      "kind": "bytes",
+      "hex": "000020d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2ac"
+    },
+    {
+      "kind": "int",
+      "value": "123456789"
+    },
+    {
+      "kind": "bytes",
+      "hex": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+    },
+    {
+      "kind": "int",
+      "value": "1798765432101"
+    }
+  ],
+  "entries": {
+    "mutualSettle": {
+      "dispatchTag": "0c199503",
+      "params": [
+        {
+          "name": "clientSig",
+          "type": "sig"
+        },
+        {
+          "name": "contractorSig",
+          "type": "sig"
+        }
+      ]
+    },
+    "refundAfterDeadline": {
+      "dispatchTag": "d4e250e8",
+      "params": [
+        {
+          "name": "clientSig",
+          "type": "sig"
+        }
+      ]
+    },
+    "refundClient": {
+      "dispatchTag": "e8a647e2",
+      "params": [
+        {
+          "name": "clientSig",
+          "type": "sig"
+        },
+        {
+          "name": "verifierSig",
+          "type": "sig"
+        }
+      ]
+    },
+    "releaseToContractor": {
+      "dispatchTag": "61d404e8",
+      "params": [
+        {
+          "name": "contractorSig",
+          "type": "sig"
+        },
+        {
+          "name": "verifierSig",
+          "type": "sig"
+        }
+      ]
+    }
+  },
+  "bytecode": "760461d404e8876375788201419d75768201419d757820c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2ac697620c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3ac69205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a827c75519601209c69b4519c6900c324000020d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2ac876900c20415cd5b079c69757551677604e8a647e2876375788201419d75768201419d757820c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1ac697620c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3ac69205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a827c75519601209c69b4519c6900c324000020d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1ac876900c20415cd5b079c697575516776040c199503876375788201419d75768201419d757820c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1ac697620c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2ac69205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a827c75519601209c69b4519c6300c20415cd5b079c6900c324000020d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1ac8700c324000020d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2ac879b6967b4529c6900c324000020d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1ac876951c324000020d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2ac876900c251c2930415cd5b079c6968757551677604d4e250e8876375768201419d7506254dc6cea20176050088526a74a269b07620c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1ac69205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a827c75519601209c69b4519c6900c324000020d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1ac876900c20415cd5b079c697551676a68686868",
+  "templateHash": "01d9791262cf4504e37cdd6f555c96a9c0e0c867746eba7c40f941f3612368da"
+}

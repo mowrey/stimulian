@@ -105,3 +105,62 @@ export function disassemble(script: Uint8Array): string {
   }
   return out.join(" ");
 }
+
+// One parsed opcode: `data` is set for pushes (OP_0 and OP_1..OP_16 included as
+// their values), `raw` is the opcode's exact bytes in the script.
+export interface ScriptToken {
+  op: number;
+  data?: Uint8Array;
+  raw: Uint8Array;
+}
+
+// Splits a script into opcodes. Throws on a truncated push, as disassemble does.
+export function tokenize(script: Uint8Array): ScriptToken[] {
+  const out: ScriptToken[] = [];
+  for (let i = 0; i < script.length;) {
+    const start = i;
+    const op = script[i++];
+    const width = op === OP.OP_PUSHDATA1 ? 1 : op === OP.OP_PUSHDATA2 ? 2 : op === OP.OP_PUSHDATA4 ? 4 : 0;
+    if (i + width > script.length) throw new Error("malformed push: truncated length");
+    let len = -1;
+    if (op >= 0x01 && op <= 0x4b) len = op;
+    else if (width > 0) {
+      len = 0;
+      for (let b = width - 1; b >= 0; b--) len = len * 256 + script[i + b];
+      i += width;
+    }
+    if (len >= 0) {
+      if (i + len > script.length) throw new Error("malformed push");
+      out.push({ op, data: script.slice(i, i + len), raw: script.slice(start, i + len) });
+      i += len;
+    } else if (op === OP.OP_0) out.push({ op, data: new Uint8Array(0), raw: script.slice(start, i) });
+    else if (op >= OP.OP_1 && op <= OP.OP_16) out.push({ op, data: Uint8Array.of(op - OP.OP_1 + 1), raw: script.slice(start, i) });
+    else if (op === OP.OP_1NEGATE) out.push({ op, data: Uint8Array.of(0x81), raw: script.slice(start, i) });
+    else out.push({ op, raw: script.slice(start, i) });
+  }
+  return out;
+}
+
+// A script number (rusty-kaspa txscript: minimal little-endian, sign in the top
+// bit), the bytes SilverScript pushes for an int constant.
+export function scriptNum(n: bigint): Uint8Array {
+  if (n === 0n) return new Uint8Array(0);
+  const neg = n < 0n;
+  let v = neg ? -n : n;
+  const le: number[] = [];
+  for (; v > 0n; v >>= 8n) le.push(Number(v & 0xffn));
+  if (le[le.length - 1] & 0x80) le.push(neg ? 0x80 : 0);
+  else if (neg) le[le.length - 1] |= 0x80;
+  return Uint8Array.from(le);
+}
+
+export function decodeScriptNum(b: Uint8Array): bigint {
+  if (b.length === 0) return 0n;
+  if (b.length > 8) throw new Error("script number longer than 8 bytes");
+  if ((b[b.length - 1] & 0x7f) === 0 && (b.length === 1 || (b[b.length - 2] & 0x80) === 0)) {
+    throw new Error("script number is not minimally encoded");
+  }
+  let v = 0n;
+  for (let i = b.length - 1; i >= 0; i--) v = (v << 8n) | BigInt(i === b.length - 1 ? b[i] & 0x7f : b[i]);
+  return b[b.length - 1] & 0x80 ? -v : v;
+}

@@ -16,12 +16,22 @@ jobs:
           path: vendor/kaspa-wasm-sdk
           key: kaspa-wasm-sdk-${{ hashFiles('src/kaspa/sdk.ts') }}
       - run: npm run sdk:fetch
+      # Pinned silverc v1.0.0 (ADR 0002), checksum-verified like the SDK: the tests
+      # recompile contracts/stimuli-escrow.sil and require the committed artifact
+      # and the StimuliEscrow template to match it byte for byte.
+      - uses: actions/cache@v4
+        with:
+          path: vendor/silverc
+          key: silverc-${{ hashFiles('src/kaspa/stimuli-escrow.ts') }}
+      - run: npm run silverc:fetch
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run format:check
       - run: npm run test:coverage
         env:
           STIMULI_REQUIRE_SDK: "1"
+          STIMULI_REQUIRE_SILVERC: "1"
+          SILVERC: vendor/silverc/v1.0.0/silverc
       - uses: actions/upload-artifact@v4
         if: always()
         with:

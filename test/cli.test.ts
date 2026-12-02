@@ -636,6 +636,111 @@ describe("escrow", () => {
   });
 });
 
+describe("escrow --escrow stimuli / escrow-compare", () => {
+  const K = { client: "11".repeat(32), contractor: "22".repeat(32), verifier: "33".repeat(32) };
+  const payout = (n: number) => encodeAddress("kaspatest", VERSION.PubKey, new Uint8Array(32).fill(n));
+  const args = [
+    "--client-key",
+    K.client,
+    "--contractor-key",
+    K.contractor,
+    "--verifier-key",
+    K.verifier,
+    "--client-address",
+    payout(4),
+    "--contractor-address",
+    payout(5),
+  ];
+  const NOW = Date.parse("2026-12-01T00:00:00Z");
+
+  test("prints a StimuliEscrow: P2SH of the contract, its entries, and the funding amount (principal + fee reserve)", async () => {
+    const spec = writeJson(specJson());
+    const r = await cli(["escrow", "--escrow", "stimuli", "--spec", spec, ...args, "--refund-after", "2027-03-01T00:00:00Z"], {
+      nowMs: NOW,
+    });
+    assert.equal(r.code, 0, r.stderr);
+    const e = JSON.parse(r.stdout);
+    assert.equal(e.escrow, "stimuli");
+    assert.equal(e.contract, "StimuliEscrow");
+    assert.equal(e.amountSompi, "100000000");
+    assert.equal(e.principalSompi, "100000000");
+    assert.equal(e.fundingAmountSompi, "103000000");
+    assert.equal(e.refundAtMs, String(Date.parse("2027-03-01T00:00:00Z")));
+    assert.match(e.address, /^kaspatest:p/);
+    assert.ok(e.redeemScript.includes(specHash(loadSpec(spec))));
+    assert.deepEqual(Object.keys(e.entries).sort(), ["mutualSettle", "refundAfterDeadline", "refundClient", "releaseToContractor"]);
+    assert.match(r.stderr, /fund exactly 103000000 sompi/);
+    const reserve = await cli(
+      ["escrow", "--escrow", "stimuli", "--spec", spec, ...args, "--refund-after", "2027-03-01", "--fee-reserve", "5000000"],
+      { nowMs: NOW },
+    );
+    assert.equal(JSON.parse(reserve.stdout).fundingAmountSompi, "105000000");
+    // the default stays the P2SH escrow
+    const p2sh = await cli(["escrow", "--spec", spec, ...args, "--refund-after", "2027-03-01"], { nowMs: NOW });
+    assert.equal(p2sh.code, 0, p2sh.stderr);
+    assert.equal(JSON.parse(p2sh.stdout).refundLockTimeKind, "unix-ms");
+    assert.notEqual(JSON.parse(p2sh.stdout).address, e.address);
+  });
+
+  test("exits 2 on a DAA-score deadline, missing payout addresses, an unknown kind, or a mainnet spec", async () => {
+    const spec = writeJson(specJson());
+    const daa = await cli(["escrow", "--escrow", "stimuli", "--spec", spec, ...args, "--refund-after", "637200000"], { nowMs: NOW });
+    assert.equal(daa.code, 2);
+    assert.equal(daa.stdout, "");
+    assert.match(daa.stderr, /not a DAA score/);
+    const noAddr = await cli(["escrow", "--escrow", "stimuli", "--spec", spec, ...args.slice(0, 6), "--refund-after", "2027-03-01"], {
+      nowMs: NOW,
+    });
+    assert.equal(noAddr.code, 2);
+    assert.match(noAddr.stderr, /--client-address is required/);
+    const kind = await cli(["escrow", "--escrow", "hardkas", "--spec", spec, ...args, "--refund-after", "2027-03-01"], { nowMs: NOW });
+    assert.equal(kind.code, 2);
+    assert.match(kind.stderr, /--escrow must be p2sh or stimuli/);
+    const mainnet = writeJson(specJson({ payout: { amountSompi: "1", network: "kaspa-mainnet" } }));
+    const refused = await cli(["escrow", "--escrow", "stimuli", "--spec", mainnet, ...args, "--refund-after", "2027-03-01"], {
+      nowMs: NOW,
+    });
+    assert.equal(refused.code, 2);
+    assert.match(refused.stderr, /testnet-only/);
+  });
+
+  test("escrow-compare: same parties, spec, amount and deadline as the P2SH escrow (exit 0); a different P2SH escrow exits 1", async () => {
+    const spec = writeJson(specJson());
+    const r = await cli(["escrow-compare", "--spec", spec, ...args, "--refund-after", "2027-03-01"], { nowMs: NOW });
+    assert.equal(r.code, 0, r.stderr);
+    const c = JSON.parse(r.stdout);
+    assert.equal(c.same, true);
+    assert.match(c.p2shAddress, /^kaspatest:p/);
+    assert.notEqual(c.p2shAddress, c.stimuliAddress);
+    assert.equal(c.terms.length, 7);
+    assert.deepEqual(
+      c.stimuliOnly.map((t: { value: string }) => t.value),
+      [payout(4), payout(5)],
+    );
+
+    // an existing P2SH escrow with another deadline
+    const other = await cli(["escrow", "--spec", spec, ...args, "--refund-after", "2027-03-02"], { nowMs: NOW });
+    const file = writeJson(JSON.parse(other.stdout));
+    const diff = await cli(["escrow-compare", "--spec", spec, ...args, "--refund-after", "2027-03-01", "--p2sh-escrow", file], {
+      nowMs: NOW,
+    });
+    assert.equal(diff.code, 1, diff.stderr);
+    assert.equal(JSON.parse(diff.stdout).same, false);
+    assert.match(diff.stderr, /terms differ: refundDeadline/);
+    const same = await cli(["escrow-compare", "--spec", spec, ...args, "--refund-after", "2027-03-02", "--p2sh-escrow", file], {
+      nowMs: NOW,
+    });
+    assert.equal(same.code, 0, same.stderr);
+
+    const notP2sh = writeJson({ escrow: "stimuli", redeemScript: "00", network: "kaspa-testnet-10" });
+    const bad = await cli(["escrow-compare", "--spec", spec, ...args, "--refund-after", "2027-03-01", "--p2sh-escrow", notP2sh], {
+      nowMs: NOW,
+    });
+    assert.equal(bad.code, 2);
+    assert.match(bad.stderr, /must be the JSON `stimulian escrow` prints for a P2SH escrow/);
+  });
+});
+
 describe("cosign-check", () => {
   const addr = (n: number) => encodeAddress("kaspatest", VERSION.PubKey, new Uint8Array(32).fill(n));
   const SPEC_HASH = "d".repeat(64);

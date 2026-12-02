@@ -1,6 +1,7 @@
 # ADR 0002: Adopting HardKAS 1.0's escrow and covenant tooling
 
-- **Status:** Accepted (option 1, StimuliEscrow), 2026-12-01; implementation pending the testnet plan below
+- **Status:** Accepted (option 1, StimuliEscrow), 2026-12-01. Testnet plan step 1
+  implemented behind `--escrow stimuli` (issue #31); steps 2-4 open
 - **Date:** 2026-11-30
 - **Decided by:** Adrian Mowrey (owner), 2026-12-01
 - **Scope:** decision and testnet plan only. No mainnet gate changes; Stimuli
@@ -99,6 +100,7 @@ not, the spike uses HardKAS's generic SilverScript deploy and spend path.
 
 1. Spike behind a flag: compile `StimuliEscrow` with the pinned silverc and
    compare its terms against our P2SH escrow for the same milestone.
+   **Done (issue #31)**, see "Implementation" below.
 2. Run fund -> `releaseToContractor`, fund -> `refundClient`, a two-output
    `mutualSettle`, and `refundAfterDeadline` before and after `refundAt` on `hardkas localnet` (simnet), where HardKAS's escrow and
    covenants are evidenced.
@@ -106,6 +108,34 @@ not, the spike uses HardKAS's generic SilverScript deploy and spend path.
    covenants as not yet evidenced on testnet-10, so record transaction IDs in
    `docs/testnet-runbook.md`.
 4. Add a test that `policy.ts` still refuses a co-sign the contract would allow.
+
+## Implementation (issue #31, step 1)
+
+- `--escrow stimuli` on `stimulian escrow` and on `npm run testnet -- escrow`
+  (then `fund`, `release`, `refund-client`, `settle`, `refund`); the default
+  stays `p2sh`. `stimulian escrow-compare` compares the terms of both escrows for
+  one milestone, read back from both scripts.
+- Not through `@hardkas/sdk`: no new dependency. The contract is compiled once
+  with the pinned silverc v1.0.0 into `contracts/stimuli-escrow.compiled.json`;
+  `src/kaspa/stimuli-escrow.ts` builds each escrow's script from it as a
+  template (constructor arguments are inlined pushes). CI fetches the pinned
+  silverc (SHA-256 checked) and requires the committed artifact, and the
+  template for random arguments, to equal silverc's output byte for byte.
+- Lock and unlock as HardKAS: P2SH of the script; signature script =
+  signatures, dispatch tag, script. Spends are version-1 transactions shaped as
+  HardKAS's v1 engine builds them (the shape the simnet job runs), signed with
+  the pinned kaspa-wasm v2.1.0; v1 mass and fee floor are ported from HardKAS
+  (`src/kaspa/v1-mass.ts`).
+- The verifier co-signs `releaseToContractor` and `refundClient` only through
+  `policy.ts`; the policy still refuses spends the contract allows, e.g. a
+  `refundClient` without a written dispute resolution or a release without a
+  proof naming the attested escrow key (`test/stimuli-sdk.test.ts`; plan step 4
+  in part).
+- Funding is exactly principal + a fee reserve (default 0.03 TKAS): each entry
+  pays exactly `principal`, so anything above goes to miners and an output below
+  principal + the fee floor can never be spent. The builders refuse both.
+- Open: steps 2 and 3. The node has accepted these spends only through HardKAS on
+  simnet; our own builders' transactions have not been sent to a node yet.
 
 ## Not decided here
 
