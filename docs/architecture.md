@@ -29,6 +29,9 @@ without Stimuli Network ever holding the money.
    the default branch, checks files at the delivered commit, asks GitHub whether the
    test check succeeded on that exact commit, and signs a `stimuli.proof/v1`.
 4. **Settlement.** The proof's `digest` is what the verifier's escrow key co-signs.
+   The escrow key is a secp256k1 Schnorr key, separate from the Ed25519 proof
+   key, which attests it; a proof names the escrow key it authorises
+   (`verifierEscrowKey`, [key-custody.md](key-custody.md)).
 
 ## Why the signing job never runs contractor code
 
@@ -69,8 +72,9 @@ OP_ENDIF
   away, and warns past one year or under one day.
 - **Verifier policy:** the verifier plus one party can move funds, so the
   verifier only co-signs a proof-backed release to the contractor or a signed
-  dispute resolution, never pays itself or Stimuli Network, and never runs on
-  mainnet (`cosign-check`, `src/kaspa/policy.ts`).
+  dispute resolution, never pays itself or Stimuli Network, never runs on
+  mainnet, and only signs for an escrow whose verifier key its Ed25519 proof
+  key attested (`cosign-check`, `src/kaspa/policy.ts`, `src/attestation.ts`).
 
 No single party, Stimuli Network included, can move the funds alone: the
 non-custodial property the design relies on. See [compliance.md](compliance.md). Changing any term (spec,
@@ -126,7 +130,12 @@ Open items before any mainnet use:
   release under a dispute resolution, and a refund that passes finality but fails
   the script's CLTV (the builder refuses to make one).
 - Independent outside review of the hand-rolled crypto and the SDK integration (ADR 0001).
-- Give the verifier a Schnorr (secp256k1) key; the Ed25519 proof key attests to it.
+- Verifier Schnorr key: done (issue #30). The verifier has a secp256k1
+  escrow key separate from its Ed25519 proof key; the proof key attests it
+  (`stimuli.escrow-key-attestation/v1`), proofs name the attested key, and the
+  co-signer refuses an escrow whose verifier key is not attested by a trusted
+  proof key ([key-custody.md](key-custody.md#how-the-two-keys-are-linked-issue-30)).
+  Mainnet custody (hardware signer, per-escrow derivation) is still open.
 - Legal review of the escrow flow (money transmission) with counsel.
 - Kaspa's newer introspection opcodes (KIP-10) could let the script itself
   enforce the payout address and amount; confirm what mainnet supports first.

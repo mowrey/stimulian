@@ -96,10 +96,16 @@ npm run testnet -- escrow --name release-demo --spec $SPEC --lock-in 86400
 # Client funds it (prints the funding tx id, waits until the node shows the UTXO)
 npm run testnet -- fund --name release-demo --amount 5
 
-# A milestone proof, as in examples/README.md (throwaway verifier proof key)
+# A milestone proof, as in examples/README.md (throwaway verifier proof key).
+# The proof key attests the escrow's verifier key (the x-only key `keys` printed
+# for the verifier), and the proof names that key (issue #30); the verifier
+# refuses to co-sign otherwise.
 PUB=$(node src/cli.ts keygen --out verifier.pem)
+node src/cli.ts attest-escrow-key --key verifier.pem --escrow-pubkey <verifier x-only key> \
+  --network kaspa-testnet-10 --out escrow-key-attestation.json
 node src/cli.ts prove --spec $SPEC --repo-dir examples/river-rescue-registry --allow-exec \
-  --commit "$(git rev-parse HEAD)" --key verifier.pem --out proof.json
+  --commit "$(git rev-parse HEAD)" --key verifier.pem \
+  --escrow-attestation escrow-key-attestation.json --out proof.json
 
 # Contractor signs, the verifier checks the proof and its policy against the real
 # outputs (incl. OFAC SDN screening) and co-signs; the release is submitted
@@ -107,8 +113,10 @@ npm run testnet -- release --name release-demo --proof proof.json --trusted-key 
 ```
 
 `release` pays the escrow value minus the SDK's minimum fee to the contractor
-address. The verifier refuses if the proof is invalid, is for another spec, or
-any output pays an address other than the agreed contractor/client.
+address. The verifier refuses if the proof is invalid, is for another spec,
+does not name the escrow's verifier key with an attestation from the trusted
+proof key, or any output pays an address other than the agreed contractor/client.
+(The 2026-11-30 runs below predate the attestation check.)
 
 ## 3. Fund → refund (CLTV)
 

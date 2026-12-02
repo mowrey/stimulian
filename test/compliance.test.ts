@@ -14,7 +14,13 @@ import {
 } from "../src/compliance/screening.ts";
 import { encodeAddress, VERSION } from "../src/kaspa/address.ts";
 import { verifierCosignDecision } from "../src/kaspa/policy.ts";
-import { buildPayload } from "../src/proof.ts";
+import { generateEscrowKey } from "../src/kaspa/escrow-key.ts";
+import { attestEscrowKey } from "../src/attestation.ts";
+import { buildPayload, generateVerifierKey } from "../src/proof.ts";
+
+const PROOF_KEY = generateVerifierKey();
+const ESCROW_KEY = generateEscrowKey();
+const OPEN = { mainnetLegalReviewComplete: true, feesAttorneySignoff: false };
 
 const addr = (n: number, prefix = "kaspa") => encodeAddress(prefix, VERSION.PubKey, new Uint8Array(32).fill(n));
 
@@ -42,13 +48,17 @@ test("mainnet co-signing needs opt-in and the legal-review gate", () => {
     outputs: [{ address: C, amountSompi: 10n }],
     contractorAddress: C,
     clientAddress: K,
-    proof: { valid: true, specSha256: "ab".repeat(32) },
+    proof: { valid: true, specSha256: "ab".repeat(32), verifierEscrowKey: ESCROW_KEY.xOnlyPublicKey },
+    verifierEscrowKey: ESCROW_KEY.xOnlyPublicKey,
+    escrowKeyAttestation: attestEscrowKey(ESCROW_KEY.xOnlyPublicKey, "kaspa-mainnet", PROOF_KEY.privatePem, new Date(), {
+      allowMainnet: true,
+      gates: OPEN,
+    }),
   };
-  assert.match(verifierCosignDecision(req, { allowMainnet: true }).reasons.join(), /mainnet co-signing is disabled/);
-  assert.equal(
-    verifierCosignDecision(req, { allowMainnet: true, gates: { mainnetLegalReviewComplete: true, feesAttorneySignoff: false } }).allow,
-    true,
-  );
+  const trustedProofKeys = [PROOF_KEY.publicKey];
+  assert.match(verifierCosignDecision(req, { allowMainnet: true, trustedProofKeys }).reasons.join(), /mainnet co-signing is disabled/);
+  assert.equal(verifierCosignDecision(req, { allowMainnet: true, gates: OPEN, trustedProofKeys }).allow, true);
+  assert.throws(() => attestEscrowKey(ESCROW_KEY.xOnlyPublicKey, "kaspa-mainnet", PROOF_KEY.privatePem), /refusing to attest a mainnet/);
 });
 
 test("an operator fee output is refused even with the fee gate set", () => {
@@ -66,9 +76,15 @@ test("an operator fee output is refused even with the fee gate set", () => {
       ],
       contractorAddress: C,
       clientAddress: K,
-      proof: { valid: true, specSha256: "ab".repeat(32) },
+      proof: { valid: true, specSha256: "ab".repeat(32), verifierEscrowKey: ESCROW_KEY.xOnlyPublicKey },
+      verifierEscrowKey: ESCROW_KEY.xOnlyPublicKey,
+      escrowKeyAttestation: attestEscrowKey(ESCROW_KEY.xOnlyPublicKey, "kaspa-testnet-10", PROOF_KEY.privatePem),
     },
-    { operatorAddresses: [S], gates: { mainnetLegalReviewComplete: true, feesAttorneySignoff: true } },
+    {
+      operatorAddresses: [S],
+      trustedProofKeys: [PROOF_KEY.publicKey],
+      gates: { mainnetLegalReviewComplete: true, feesAttorneySignoff: true },
+    },
   );
   assert.equal(d.allow, false);
   assert.match(d.reasons.join(), /fees are never taken from escrow/);

@@ -12,7 +12,10 @@ import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BUNDLED_SDN_LIST, MAX_LIST_AGE_DAYS, parseSdnList } from "../src/compliance/screening.ts";
+import { attestEscrowKey } from "../src/attestation.ts";
 import { encodeAddress, VERSION } from "../src/kaspa/address.ts";
+import { generateEscrowKey, loadEscrowKey } from "../src/kaspa/escrow-key.ts";
+import { generateVerifierKey } from "../src/proof.ts";
 import { loadSpec, specHash } from "../src/spec.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
@@ -131,6 +134,119 @@ describe("keygen", () => {
     const r = await cli(["keygen"]);
     assert.equal(r.code, 2);
     assert.match(r.stderr, /--out is required/);
+  });
+});
+
+describe("escrow-keygen", () => {
+  test("writes a secp256k1 escrow key (mode 600), separate from the proof key, and prints its x-only key", async () => {
+    const out = join(tmp(), "escrow-key.pem");
+    const r = await cli(["escrow-keygen", "--out", out]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(statSync(out).mode & 0o777, 0o600);
+    assert.match(r.stdout, /^[0-9a-f]{64}\n$/);
+    assert.equal(loadEscrowKey(readFileSync(out, "utf8")).xOnlyPublicKey, r.stdout.trim());
+  });
+
+  test("requires --out", async () => {
+    const r = await cli(["escrow-keygen"]);
+    assert.equal(r.code, 2);
+    assert.match(r.stderr, /--out is required/);
+  });
+});
+
+async function escrowKeygen(): Promise<string> {
+  const r = await cli(["escrow-keygen", "--out", join(tmp(), "escrow-key.pem")]);
+  assert.equal(r.code, 0, r.stderr);
+  return r.stdout.trim();
+}
+
+async function attest(key: string, escrowPub: string, network = "kaspa-testnet-10"): Promise<string> {
+  const out = join(tmp(), "attestation.json");
+  const r = await cli(["attest-escrow-key", "--key", key, "--escrow-pubkey", escrowPub, "--network", network, "--out", out]);
+  assert.equal(r.code, 0, r.stderr);
+  return out;
+}
+
+describe("attest-escrow-key / verify-escrow-key", () => {
+  test("the proof key attests the escrow key; verify-escrow-key checks signer, key and network", async () => {
+    const { key, publicKey } = await keygen();
+    const escrowPub = await escrowKeygen();
+    const toStdout = await cli([
+      "attest-escrow-key",
+      "--key",
+      key,
+      "--escrow-pubkey",
+      escrowPub.toUpperCase(),
+      "--network",
+      "kaspa-testnet-10",
+    ]);
+    assert.equal(toStdout.code, 0, toStdout.stderr);
+    const att = JSON.parse(toStdout.stdout);
+    assert.equal(att.statement.escrowPublicKey, escrowPub);
+    assert.equal(att.statement.verifierPublicKey, publicKey);
+    assert.equal(att.statement.purpose, "kaspa-escrow-cosign");
+
+    const file = await attest(key, escrowPub);
+    const ok = await cli([
+      "verify-escrow-key",
+      "--attestation",
+      file,
+      "--trusted-key",
+      publicKey,
+      "--escrow-pubkey",
+      escrowPub,
+      "--network",
+      "kaspa-testnet-10",
+    ]);
+    assert.equal(ok.code, 0, ok.stdout + ok.stderr);
+    assert.equal(ok.stdout, `VALID  escrow key ${escrowPub} on kaspa-testnet-10\n`);
+
+    const other = await keygen();
+    const untrusted = await cli([
+      "verify-escrow-key",
+      "--attestation",
+      file,
+      "--trusted-key",
+      other.publicKey,
+      "--network",
+      "kaspa-testnet-11",
+    ]);
+    assert.equal(untrusted.code, 1);
+    assert.match(untrusted.stdout, /^INVALID\n/);
+    assert.match(untrusted.stdout, /attesting proof key is not trusted/);
+    assert.match(untrusted.stdout, /attested for kaspa-testnet-10, not kaspa-testnet-11/);
+
+    const forged = JSON.parse(readFileSync(file, "utf8"));
+    forged.statement.escrowPublicKey = await escrowKeygen();
+    const tampered = await cli(["verify-escrow-key", "--attestation", writeJson(forged)]);
+    assert.equal(tampered.code, 1);
+    assert.match(tampered.stdout, /signature is invalid/);
+  });
+
+  test("exits 2 on a bad escrow key, a mainnet or unknown network, the escrow key as signer, or missing flags", async () => {
+    const { key } = await keygen();
+    const escrowPub = await escrowKeygen();
+    const bad = await cli(["attest-escrow-key", "--key", key, "--escrow-pubkey", "02" + escrowPub, "--network", "kaspa-testnet-10"]);
+    assert.equal(bad.code, 2);
+    assert.match(bad.stderr, /--escrow-pubkey must be a 32-byte x-only/);
+    const mainnet = await cli(["attest-escrow-key", "--key", key, "--escrow-pubkey", escrowPub, "--network", "kaspa-mainnet"]);
+    assert.equal(mainnet.code, 2);
+    assert.equal(mainnet.stdout, "");
+    assert.match(mainnet.stderr, /refusing to attest a mainnet escrow key/);
+    const unknown = await cli(["attest-escrow-key", "--key", key, "--escrow-pubkey", escrowPub, "--network", "devnet"]);
+    assert.equal(unknown.code, 2);
+    assert.match(unknown.stderr, /--network must be/);
+    const escrowPem = join(tmp(), "escrow-key.pem");
+    await cli(["escrow-keygen", "--out", escrowPem]);
+    const wrongKey = await cli(["attest-escrow-key", "--key", escrowPem, "--escrow-pubkey", escrowPub, "--network", "kaspa-testnet-10"]);
+    assert.equal(wrongKey.code, 2);
+    assert.match(wrongKey.stderr, /must be an Ed25519 key/);
+    const noNet = await cli(["attest-escrow-key", "--key", key, "--escrow-pubkey", escrowPub]);
+    assert.equal(noNet.code, 2);
+    assert.match(noNet.stderr, /--network is required/);
+    const noFile = await cli(["verify-escrow-key"]);
+    assert.equal(noFile.code, 2);
+    assert.match(noFile.stderr, /--attestation is required/);
   });
 });
 
@@ -305,6 +421,87 @@ describe("prove", () => {
   });
 });
 
+describe("prove --escrow-attestation", () => {
+  test("the proof names the attested escrow key; verify-proof --escrow-pubkey checks it", async () => {
+    const { key, publicKey } = await keygen();
+    const escrowPub = await escrowKeygen();
+    const att = await attest(key, escrowPub);
+    const spec = writeJson(specJson());
+    const out = join(tmp(), "proof.json");
+    const r = await cli([
+      "prove",
+      "--spec",
+      spec,
+      "--repo-dir",
+      writeTree(GOOD_TREE),
+      "--commit",
+      SHA,
+      "--key",
+      key,
+      "--escrow-attestation",
+      att,
+      "--out",
+      out,
+    ]);
+    assert.equal(r.code, 0, r.stderr);
+    const proof = JSON.parse(readFileSync(out, "utf8"));
+    assert.equal(proof.payload.verifierEscrowKey, escrowPub);
+    assert.equal(proof.escrowKeyAttestation.statement.escrowPublicKey, escrowPub);
+
+    const ok = await cli(["verify-proof", "--proof", out, "--spec", spec, "--trusted-key", publicKey, "--escrow-pubkey", escrowPub]);
+    assert.equal(ok.code, 0, ok.stdout + ok.stderr);
+    const other = await escrowKeygen();
+    const wrong = await cli(["verify-proof", "--proof", out, "--escrow-pubkey", other]);
+    assert.equal(wrong.code, 1);
+    assert.match(wrong.stdout, /authorises escrow key/);
+
+    const stripped = JSON.parse(readFileSync(out, "utf8"));
+    delete stripped.escrowKeyAttestation;
+    const noAtt = await cli(["verify-proof", "--proof", writeJson(stripped)]);
+    assert.equal(noAtt.code, 1);
+    assert.match(noAtt.stdout, /carries no escrow key attestation/);
+  });
+
+  test("refuses an attestation from another proof key or for another network (exit 2)", async () => {
+    const { key } = await keygen();
+    const other = await keygen();
+    const escrowPub = await escrowKeygen();
+    const spec = writeJson(specJson());
+    const dir = writeTree(GOOD_TREE);
+    const foreign = await cli([
+      "prove",
+      "--spec",
+      spec,
+      "--repo-dir",
+      dir,
+      "--commit",
+      SHA,
+      "--key",
+      key,
+      "--escrow-attestation",
+      await attest(other.key, escrowPub),
+    ]);
+    assert.equal(foreign.code, 2);
+    assert.equal(foreign.stdout, "");
+    assert.match(foreign.stderr, /refusing to sign: escrow key attestation: attested by a different proof key/);
+    const tn11 = await cli([
+      "prove",
+      "--spec",
+      spec,
+      "--repo-dir",
+      dir,
+      "--commit",
+      SHA,
+      "--key",
+      key,
+      "--escrow-attestation",
+      await attest(key, escrowPub, "kaspa-testnet-11"),
+    ]);
+    assert.equal(tn11.code, 2);
+    assert.match(tn11.stderr, /attested for kaspa-testnet-11, not kaspa-testnet-10/);
+  });
+});
+
 describe("verify-proof", () => {
   async function proveGood(): Promise<{
     spec: string;
@@ -376,6 +573,45 @@ describe("escrow", () => {
     assert.ok(e.redeemScript.includes(specHash(loadSpec(spec))));
   });
 
+  test("--verifier-attestation checks the verifier key against a trusted proof key's attestation", async () => {
+    const { key, publicKey } = await keygen();
+    const escrowPub = await escrowKeygen();
+    const att = await attest(key, escrowPub);
+    const spec = writeJson(specJson());
+    const withKey = [
+      "--client-key",
+      K.client,
+      "--contractor-key",
+      K.contractor,
+      "--verifier-key",
+      escrowPub,
+      "--refund-after",
+      "2027-02-28",
+    ];
+    const ok = await cli(["escrow", "--spec", spec, ...withKey, "--verifier-attestation", att, "--trusted-key", publicKey], { nowMs: NOW });
+    assert.equal(ok.code, 0, ok.stderr);
+    assert.ok(JSON.parse(ok.stdout).redeemScript.includes(escrowPub));
+    assert.doesNotMatch(ok.stderr, /not checked against an attestation/);
+
+    const unattested = await cli(["escrow", "--spec", spec, ...keys, "--refund-after", "2027-02-28"], { nowMs: NOW });
+    assert.equal(unattested.code, 0, unattested.stderr);
+    assert.match(unattested.stderr, /warning: --verifier-key is not checked against an attestation/);
+
+    const mismatch = await cli(["escrow", "--spec", spec, ...keys, "--refund-after", "2027-02-28", "--verifier-attestation", att], {
+      nowMs: NOW,
+    });
+    assert.equal(mismatch.code, 2);
+    assert.equal(mismatch.stdout, "");
+    assert.match(mismatch.stderr, /verifier key attestation is not valid: attests escrow key/);
+
+    const other = await keygen();
+    const untrusted = await cli(["escrow", "--spec", spec, ...withKey, "--verifier-attestation", att, "--trusted-key", other.publicKey], {
+      nowMs: NOW,
+    });
+    assert.equal(untrusted.code, 2);
+    assert.match(untrusted.stderr, /attesting proof key is not trusted/);
+  });
+
   test("exits 2 on a past refund deadline, a bad key, a missing key, or a mainnet spec", async () => {
     const spec = writeJson(specJson());
     const past = await cli(["escrow", "--spec", spec, ...keys, "--refund-after", "2026-01-01T00:00:00Z"], { nowMs: NOW });
@@ -403,6 +639,9 @@ describe("escrow", () => {
 describe("cosign-check", () => {
   const addr = (n: number) => encodeAddress("kaspatest", VERSION.PubKey, new Uint8Array(32).fill(n));
   const SPEC_HASH = "d".repeat(64);
+  const PROOF_KEY = generateVerifierKey();
+  const ESCROW_KEY = generateEscrowKey().xOnlyPublicKey;
+  const TRUSTED = ["--trusted-key", PROOF_KEY.publicKey];
   const request = (overrides: Record<string, unknown> = {}) =>
     writeJson({
       network: "kaspa-testnet-10",
@@ -411,13 +650,15 @@ describe("cosign-check", () => {
       contractorAddress: addr(2),
       clientAddress: addr(1),
       outputs: [{ address: addr(2), amountSompi: "150000000000" }],
-      proof: { valid: true, specSha256: SPEC_HASH },
+      proof: { valid: true, specSha256: SPEC_HASH, verifierEscrowKey: ESCROW_KEY },
+      verifierEscrowKey: ESCROW_KEY,
+      escrowKeyAttestation: attestEscrowKey(ESCROW_KEY, "kaspa-testnet-10", PROOF_KEY.privatePem),
       ...overrides,
     });
   const fresh = SDN_PUBLISHED + DAY;
 
   test("allows a proof-backed release to the contractor (exit 0)", async () => {
-    const r = await cli(["cosign-check", "--request", request()], {
+    const r = await cli(["cosign-check", "--request", request(), ...TRUSTED], {
       nowMs: fresh,
     });
     assert.equal(r.code, 0, r.stdout + r.stderr);
@@ -439,6 +680,7 @@ describe("cosign-check", () => {
         }),
         "--operator",
         op,
+        ...TRUSTED,
       ],
       { nowMs: fresh },
     );
@@ -447,23 +689,54 @@ describe("cosign-check", () => {
 
     const deny = join(tmp(), "deny.txt");
     writeFileSync(deny, `# extra list\n${addr(2).toUpperCase()}\n`);
-    const hit = await cli(["cosign-check", "--request", request(), "--denylist", deny], { nowMs: fresh });
+    const hit = await cli(["cosign-check", "--request", request(), "--denylist", deny, ...TRUSTED], { nowMs: fresh });
     assert.equal(hit.code, 1);
     assert.match(hit.stdout, /sanctions screening hit/);
 
-    const warn = await cli(["cosign-check", "--request", request()], {
+    const warn = await cli(["cosign-check", "--request", request(), ...TRUSTED], {
       nowMs: SDN_PUBLISHED + 8 * DAY,
     });
     assert.equal(warn.code, 0);
     assert.match(warn.stderr, /warning: the bundled OFAC SDN list is 8 days old/);
 
-    const stale = await cli(["cosign-check", "--request", request()], {
+    const stale = await cli(["cosign-check", "--request", request(), ...TRUSTED], {
       nowMs: SDN_PUBLISHED + (MAX_LIST_AGE_DAYS + 1) * DAY,
     });
     assert.equal(stale.code, 1);
     const decision = JSON.parse(stale.stdout);
     assert.equal(decision.allow, false);
     assert.match(decision.reasons.join(), /refresh it with scripts\/update-ofac-sdn.ts/);
+  });
+
+  test("refuses an escrow key that is unattested, attested by an untrusted key, or not the one the proof names (exit 1)", async () => {
+    const noTrust = await cli(["cosign-check", "--request", request()], { nowMs: fresh });
+    assert.equal(noTrust.code, 1);
+    assert.match(noTrust.stdout, /no trusted verifier proof key is configured/);
+    const noAtt = await cli(["cosign-check", "--request", request({ escrowKeyAttestation: undefined }), ...TRUSTED], { nowMs: fresh });
+    assert.equal(noAtt.code, 1);
+    assert.match(noAtt.stdout, /has no attestation/);
+    const stranger = generateVerifierKey();
+    const foreign = await cli(
+      [
+        "cosign-check",
+        "--request",
+        request({ escrowKeyAttestation: attestEscrowKey(ESCROW_KEY, "kaspa-testnet-10", stranger.privatePem) }),
+        ...TRUSTED,
+      ],
+      { nowMs: fresh },
+    );
+    assert.equal(foreign.code, 1);
+    assert.match(foreign.stdout, /attesting proof key is not trusted/);
+    const swapped = generateEscrowKey().xOnlyPublicKey;
+    const other = await cli(["cosign-check", "--request", request({ verifierEscrowKey: swapped }), ...TRUSTED], { nowMs: fresh });
+    assert.equal(other.code, 1);
+    assert.match(other.stdout, /escrow key attestation: attests escrow key/);
+    const proofOther = await cli(
+      ["cosign-check", "--request", request({ proof: { valid: true, specSha256: SPEC_HASH, verifierEscrowKey: swapped } }), ...TRUSTED],
+      { nowMs: fresh },
+    );
+    assert.equal(proofOther.code, 1);
+    assert.match(proofOther.stdout, /proof authorises a different escrow key/);
   });
 
   test("exits 2 on a malformed request", async () => {

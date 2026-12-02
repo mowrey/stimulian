@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-import { createPrivateKey, createPublicKey } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { checkAll } from "./criteria.ts";
-import { buildPayload, generateVerifierKey, signProof, verifyProof, type MilestoneProof } from "./proof.ts";
+import { buildPayload, generateVerifierKey, proofPublicKey, signProof, verifyProof, type MilestoneProof } from "./proof.ts";
+import { attestEscrowKey, isNetwork, verifyEscrowKeyAttestation, type EscrowKeyAttestation } from "./attestation.ts";
+import { generateEscrowKey, isXOnlyPublicKey } from "./kaspa/escrow-key.ts";
 import { buildEscrow, checkRefundLockTime, parseLockTime } from "./kaspa/escrow.ts";
 import { verifierCosignDecision, type CosignRequest } from "./kaspa/policy.ts";
 import { loadBundledSdnList, loadDenylist, MAX_LIST_AGE_DAYS, WARN_LIST_AGE_DAYS } from "./compliance/screening.ts";
@@ -13,16 +14,24 @@ import { loadSpec, specHash } from "./spec.ts";
 
 const USAGE = `stimulian — Stimuli Network milestone verifier
 
-  keygen        --out <key.pem>
+  keygen        --out <key.pem>                  (Ed25519 proof-signing key; prints its public key, base64)
+  escrow-keygen --out <escrow-key.pem>           (secp256k1 escrow co-signing key; prints its x-only key, hex)
+  attest-escrow-key --key <key.pem> --escrow-pubkey <hex> --network <kaspa-testnet-10|kaspa-testnet-11> [--out attestation.json]
+                (the proof key attests the verifier's escrow key; needs only the escrow PUBLIC key)
+  verify-escrow-key --attestation <attestation.json> [--trusted-key <base64>]... [--escrow-pubkey <hex>] [--network <net>]
   hash-spec     --spec <milestone.json>
   check         --spec <milestone.json> [--repo-dir .] [--commit <sha>] [--allow-exec]
-  prove         --spec <milestone.json> --commit <sha> --key <key.pem> [--repo-dir .] [--allow-exec] [--out proof.json]
-  verify-proof  --proof <proof.json> [--spec <milestone.json>] [--trusted-key <base64>]...
+  prove         --spec <milestone.json> --commit <sha> --key <key.pem> [--escrow-attestation <attestation.json>]
+                [--repo-dir .] [--allow-exec] [--out proof.json]
+                (with --escrow-attestation the proof names the attested escrow key it authorises)
+  verify-proof  --proof <proof.json> [--spec <milestone.json>] [--trusted-key <base64>]... [--escrow-pubkey <hex>]
   escrow        --spec <milestone.json> --client-key <hex> --contractor-key <hex> --verifier-key <hex>
                 --refund-after <DAA score | ISO date> [--current-daa <score>]
+                [--verifier-attestation <attestation.json> [--trusted-key <base64>]...]
                 (keys: 32-byte x-only Schnorr, hex; testnet only)
-  cosign-check  --request <cosign.json> [--denylist <file>] [--operator <address>]...
+  cosign-check  --request <cosign.json> --trusted-key <base64>... [--denylist <file>] [--operator <address>]...
                 (verifier policy check before co-signing a release; exit 0 = allowed.
+                 The request's verifierEscrowKey must be attested (escrowKeyAttestation) by a --trusted-key.
                  Always screens against the bundled OFAC SDN address list, data/; --denylist adds more.
                  Refuses when that list is over ${MAX_LIST_AGE_DAYS} days old: run scripts/update-ofac-sdn.ts)
   sdn-status    (date and size of the bundled OFAC SDN address list)
@@ -46,6 +55,11 @@ const { positionals, values } = parseArgs({
     "client-key": { type: "string" },
     "contractor-key": { type: "string" },
     "verifier-key": { type: "string" },
+    "escrow-pubkey": { type: "string" },
+    "escrow-attestation": { type: "string" },
+    "verifier-attestation": { type: "string" },
+    attestation: { type: "string" },
+    network: { type: "string" },
     "refund-after": { type: "string" },
     "current-daa": { type: "string" },
     request: { type: "string" },
@@ -65,6 +79,16 @@ const { positionals, values } = parseArgs({
     help: { type: "boolean", short: "h" },
   },
 });
+
+function readAttestation(path: string): EscrowKeyAttestation {
+  return JSON.parse(readFileSync(path, "utf8")) as EscrowKeyAttestation;
+}
+
+function escrowPubKey(v: string | undefined): string {
+  const k = need("escrow-pubkey", v).toLowerCase();
+  if (!isXOnlyPublicKey(k)) throw new Error("--escrow-pubkey must be a 32-byte x-only public key in hex");
+  return k;
+}
 
 function need(name: string, v: string | undefined): string {
   if (!v) {
@@ -89,6 +113,42 @@ async function main(): Promise<number> {
     return 0;
   }
 
+  if (cmd === "escrow-keygen") {
+    const out = need("out", values.out);
+    const k = generateEscrowKey();
+    writeFileSync(out, k.privatePem, { mode: 0o600 });
+    console.log(k.xOnlyPublicKey);
+    return 0;
+  }
+
+  if (cmd === "attest-escrow-key") {
+    const pem = readFileSync(need("key", values.key), "utf8");
+    const escrowKey = escrowPubKey(values["escrow-pubkey"]);
+    const network = need("network", values.network);
+    if (!isNetwork(network)) throw new Error(`--network must be kaspa-testnet-10 or kaspa-testnet-11 (got ${network})`);
+    const json = JSON.stringify(attestEscrowKey(escrowKey, network, pem), null, 2) + "\n";
+    if (values.out) writeFileSync(values.out, json);
+    else process.stdout.write(json);
+    return 0;
+  }
+
+  if (cmd === "verify-escrow-key") {
+    const att = readAttestation(need("attestation", values.attestation));
+    const network = values.network;
+    if (network !== undefined && !isNetwork(network)) throw new Error(`unknown --network ${network}`);
+    const res = verifyEscrowKeyAttestation(att, {
+      trustedKeys: values["trusted-key"],
+      escrowPublicKey: values["escrow-pubkey"] === undefined ? undefined : escrowPubKey(values["escrow-pubkey"]),
+      network,
+    });
+    console.log(
+      res.valid
+        ? `VALID  escrow key ${att.statement.escrowPublicKey} on ${att.statement.network}`
+        : "INVALID\n  - " + res.reasons.join("\n  - "),
+    );
+    return res.valid ? 0 : 1;
+  }
+
   if (cmd === "hash-spec") {
     console.log(specHash(loadSpec(need("spec", values.spec))));
     return 0;
@@ -108,8 +168,11 @@ async function main(): Promise<number> {
     const passed = results.every((r) => r.passed);
     if (cmd === "prove") {
       const pem = readFileSync(need("key", values.key), "utf8");
-      const publicKey = (createPublicKey(createPrivateKey(pem)).export({ type: "spki", format: "der" }) as Buffer).toString("base64");
-      const proof = signProof(buildPayload(spec, commit!, results, publicKey), pem);
+      const att = values["escrow-attestation"] ? readAttestation(values["escrow-attestation"]) : undefined;
+      const payload = buildPayload(spec, commit!, results, proofPublicKey(pem), undefined, {
+        verifierEscrowKey: att?.statement?.escrowPublicKey,
+      });
+      const proof = signProof(payload, pem, att);
       const json = JSON.stringify(proof, null, 2) + "\n";
       if (values.out) writeFileSync(values.out, json);
       else process.stdout.write(json);
@@ -121,7 +184,8 @@ async function main(): Promise<number> {
   if (cmd === "verify-proof") {
     const proof = JSON.parse(readFileSync(need("proof", values.proof), "utf8")) as MilestoneProof;
     const spec = values.spec ? loadSpec(values.spec) : undefined;
-    const res = verifyProof(proof, { spec, trustedKeys: values["trusted-key"] });
+    const escrowKey = values["escrow-pubkey"] === undefined ? undefined : escrowPubKey(values["escrow-pubkey"]);
+    const res = verifyProof(proof, { spec, trustedKeys: values["trusted-key"], escrowKey });
     console.log(
       res.valid ? `VALID  milestone ${proof.payload.milestoneId} at ${proof.payload.commit}` : "INVALID\n  - " + res.reasons.join("\n  - "),
     );
@@ -136,11 +200,24 @@ async function main(): Promise<number> {
     for (const w of checkRefundLockTime(refundLockTime, BigInt(Date.now()), currentDaa === undefined ? undefined : BigInt(currentDaa))) {
       console.error(`warning: ${w}`);
     }
+    const verifierPubKey = need("verifier-key", values["verifier-key"]);
+    if (values["verifier-attestation"]) {
+      const att = verifyEscrowKeyAttestation(readAttestation(values["verifier-attestation"]), {
+        trustedKeys: values["trusted-key"],
+        escrowPublicKey: verifierPubKey,
+        network: spec.payout.network,
+      });
+      if (!att.valid) throw new Error(`verifier key attestation is not valid: ${att.reasons.join("; ")}`);
+    } else {
+      console.error(
+        "warning: --verifier-key is not checked against an attestation (--verifier-attestation); the verifier will not co-sign for an unattested key",
+      );
+    }
     const escrow = buildEscrow({
       specSha256: specHash(spec),
       clientPubKey: need("client-key", values["client-key"]),
       contractorPubKey: need("contractor-key", values["contractor-key"]),
-      verifierPubKey: need("verifier-key", values["verifier-key"]),
+      verifierPubKey,
       refundLockTime,
       network: spec.payout.network,
     });
@@ -163,7 +240,11 @@ async function main(): Promise<number> {
     const sdn = loadBundledSdnList();
     const denylist = new Set(sdn.denylist);
     if (values.denylist) for (const a of loadDenylist(values.denylist)) denylist.add(a);
-    const decision = verifierCosignDecision(req, { operatorAddresses: values.operator ?? [], denylist });
+    const decision = verifierCosignDecision(req, {
+      operatorAddresses: values.operator ?? [],
+      denylist,
+      trustedProofKeys: values["trusted-key"] ?? [],
+    });
     if (sdn.ageDays > MAX_LIST_AGE_DAYS) {
       decision.allow = false;
       decision.reasons.push(
