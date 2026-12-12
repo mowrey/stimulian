@@ -184,3 +184,30 @@ test("a contractor release needs the proof to name the escrow's verifier key", (
   assert.equal(decide(dispute).allow, true);
   assert.match(decide({ ...dispute, escrowKeyAttestation: undefined }).reasons.join(), /has no attestation/);
 });
+
+test("a release at or after the refund time is allowed but warned: both branches are spendable", () => {
+  const T = 1_800_000_000_000n;
+  const hour = 3_600_000n;
+  const early = decide(release({ refundLockTime: T, nowMs: T - 48n * hour }));
+  assert.deepEqual(early, { allow: true, reasons: [] });
+  const near = decide(release({ refundLockTime: T, nowMs: T - hour / 2n }));
+  assert.equal(near.allow, true);
+  assert.match(near.warnings?.[0] ?? "", /less than an hour away/);
+  const after = decide(release({ refundLockTime: T, nowMs: T + 1n }));
+  assert.equal(after.allow, true);
+  assert.match(after.warnings?.[0] ?? "", /both spendable now and can race/);
+});
+
+test("a DAA-score refund time is judged against the current DAA score, and flagged when that is missing", () => {
+  const T = 1_000_000n;
+  assert.deepEqual(decide(release({ refundLockTime: T, currentDaaScore: T - 100_000n })), { allow: true, reasons: [] });
+  assert.match(decide(release({ refundLockTime: T, currentDaaScore: T - 100n })).warnings?.[0] ?? "", /less than an hour/);
+  assert.match(decide(release({ refundLockTime: T, currentDaaScore: T })).warnings?.[0] ?? "", /both spendable/);
+  assert.match(decide(release({ refundLockTime: T })).warnings?.[0] ?? "", /was not given/);
+});
+
+test("the refund-race warning never turns a refusal into an allow", () => {
+  const d = decide(release({ proof: undefined, refundLockTime: 1n, currentDaaScore: 5n }));
+  assert.equal(d.allow, false);
+  assert.ok(d.warnings?.length);
+});
