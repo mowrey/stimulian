@@ -33,6 +33,7 @@
 import { decodeAddress, PREFIX, type Network } from "./address.ts";
 import { normalizeAddress, screenAddresses } from "../compliance/screening.ts";
 import { mainnetAllowed, type LegalGates } from "../compliance/gates.ts";
+import { LOCK_TIME_THRESHOLD } from "./escrow.ts";
 import { verifyEscrowKeyAttestation, type EscrowKeyAttestation } from "../attestation.ts";
 
 export const PLATFORM_FEE_FROM_ESCROW = false as const;
@@ -58,6 +59,13 @@ export interface CosignRequest {
   // A checked proof (verifyProof): valid, its spec, and the escrow key it names.
   proof?: { valid: boolean; specSha256: string; verifierEscrowKey?: string };
   disputeResolutionId?: string; // required for client + verifier
+  // The escrow's refund time T (DAA score or Unix ms) and the chain's present
+  // (Unix ms, and the DAA score for a DAA-score T). When given, a release at or
+  // near T carries a warning: from T on, release and the client's refund are
+  // both spendable and race, and the verifier's signature cannot prevent that.
+  refundLockTime?: bigint;
+  nowMs?: bigint;
+  currentDaaScore?: bigint;
 }
 
 export interface CosignPolicy {
@@ -73,6 +81,29 @@ export interface CosignPolicy {
 export interface CosignDecision {
   allow: boolean;
   reasons: string[];
+  warnings?: string[]; // present only when non-empty; never changes `allow`
+}
+
+// A release this close to T may still be unconfirmed when the refund becomes valid.
+export const REFUND_RACE_WINDOW_MS = 60n * 60n * 1000n;
+
+function refundRaceWarning(req: CosignRequest): string | undefined {
+  const t = req.refundLockTime;
+  if (t === undefined) return undefined;
+  let leadMs: bigint;
+  if (t >= LOCK_TIME_THRESHOLD) {
+    if (req.nowMs === undefined) return undefined;
+    leadMs = t - req.nowMs;
+  } else {
+    if (req.currentDaaScore === undefined)
+      return "refund time is a DAA score and the current DAA score was not given, so the distance to it was not checked";
+    leadMs = ((t - req.currentDaaScore) * 1000n) / 10n;
+  }
+  if (leadMs <= 0n)
+    return "refund time has passed: release and the client's refund are both spendable now and can race; the client may already have refunded";
+  if (leadMs < REFUND_RACE_WINDOW_MS)
+    return "refund time is less than an hour away: this release may not confirm before the client's refund becomes spendable";
+  return undefined;
 }
 
 function checkAddress(a: string, network: Network, label: string, reasons: string[]): void {
@@ -147,5 +178,6 @@ export function verifierCosignDecision(req: CosignRequest, policy: CosignPolicy 
     reasons.push("cosignWith must be contractor or client");
   }
 
-  return { allow: reasons.length === 0, reasons };
+  const race = refundRaceWarning(req);
+  return { allow: reasons.length === 0, reasons, ...(race ? { warnings: [race] } : {}) };
 }

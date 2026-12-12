@@ -33,6 +33,7 @@ const USAGE = `stimulian — Stimuli Network milestone verifier
                 (verifier policy check before co-signing a release; exit 0 = allowed.
                  The request's verifierEscrowKey must be attested (escrowKeyAttestation) by a --trusted-key.
                  Always screens against the bundled OFAC SDN address list, data/; --denylist adds more.
+                 [--refund-after <DAA score | ISO date> [--current-daa <score>]] warns when a release is at or near the refund time.
                  Refuses when that list is over ${MAX_LIST_AGE_DAYS} days old: run scripts/update-ofac-sdn.ts)
   sdn-status    (date and size of the bundled OFAC SDN address list)
   cascade       --n <fan-out> --delta <fidelity> [--hops 12] [--runs <monte carlo runs>] [--seed 1]
@@ -237,6 +238,14 @@ async function main(): Promise<number> {
         return { address: String(o.address), amountSompi: BigInt(o.amountSompi) };
       }),
     };
+    if (values["refund-after"] !== undefined) {
+      req.refundLockTime = parseLockTime(values["refund-after"]);
+      req.nowMs = BigInt(Date.now());
+      if (values["current-daa"] !== undefined) {
+        if (!/^\d+$/.test(values["current-daa"])) throw new Error("--current-daa must be a non-negative integer");
+        req.currentDaaScore = BigInt(values["current-daa"]);
+      }
+    }
     const sdn = loadBundledSdnList();
     const denylist = new Set(sdn.denylist);
     if (values.denylist) for (const a of loadDenylist(values.denylist)) denylist.add(a);
@@ -253,6 +262,7 @@ async function main(): Promise<number> {
     } else if (sdn.ageDays > WARN_LIST_AGE_DAYS) {
       console.error(`warning: the bundled OFAC SDN list is ${sdn.ageDays} days old (published ${sdn.publishDate}); refresh it soon`);
     }
+    for (const w of decision.warnings ?? []) console.error(`warning: ${w}`);
     console.log(JSON.stringify(decision, null, 2));
     return decision.allow ? 0 : 1;
   }
