@@ -1,6 +1,7 @@
 // The Social dataset (data/spark-gnn-dataset.json) and the graph each lifecycle round makes.
 //
-// The snapshot is public data from https://stimuli.network/api/social/posts/<id>. Text is
+// The snapshot is public data from https://stimuli.network/api/social/posts/<id>, research paper
+// threads only (Social's community posts were removed on 2026-12-12 and are not here). Text is
 // reduced to Social's own content-word stems (socialCycle.ts contentWords), and no author
 // names or handles are kept. `score` is the value convergence used, after Social's novelty,
 // redundancy and top-half holds; the judge's raw score and which rule held a reply (migration
