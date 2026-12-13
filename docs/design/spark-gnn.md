@@ -26,57 +26,71 @@ copy of Social's `capToTopHalf` and `converge`, and three expected propagation l
 
 ## 2. What it was trained on
 
-The public Social API (`https://stimuli.network/api/social/posts/<id>`), fetched 2026-12-12 around 09:30 CST: all
-46 posts (2 paper threads, Spark v1 `653b050f1a8e` and Proof v2 `d67301926964`, the archived Proof v1 thread
-`359683237e26`, and 43 community posts). The nightly `archive` branch was also read; it holds no reply, relay or
-version that the API does not.
+The public Social API (`https://stimuli.network/api/social/posts/<id>`), fetched 2026-12-12 around 09:30 CST, **papers
+only**: the From Spark to Swarm thread (v1, `653b050f1a8e`), the Proof in the Open v2 thread (`d67301926964`) and the
+archived Proof v1 thread (`359683237e26`).
 
-- 386 scored items (348 replies, 38 relays) in 25 posts; 174 absorbed; 69 on paper threads.
-- 39 lifecycle versions. Rebuilding each round from the stored rows reproduces every version's stored
-  `responses` and `absorbed` counts exactly (checked in the tests).
+**Data note (2026-12-12).** The first version of this prototype also used Social's 43 community posts. Adrian removed
+Social's community section on 2026-12-12 and had every community post deleted everywhere, so the community items
+(317 of 386 scored items, 30 of 39 versions) were removed from `data/spark-gnn-dataset.json` and every number below was
+rerun on the paper threads alone. The sample shrank by more than four fifths; read the results with that in mind.
+
+- 69 scored items (66 replies, 3 relays, all paper to paper) in 3 posts; 32 absorbed.
+- 9 lifecycle versions. Rebuilding each round from the stored rows reproduces every version's stored `responses` and
+  `absorbed` counts exactly (checked in the tests).
 - Per item: score, capability weight, round, depth, parent absorbed, length, relay hop and fidelity, cast slot,
   and Social's own content-word stems. No author names or handles are kept.
 
-**What is missing.** Since migration 016 (PR #146, 2026-12-11) Social stores each reply's raw judge score and
-which rule held it (`raw_score`, `held_by`), but neither the public API nor the archive bundle exposes them. The
-stored `score` is the value after the holds, so on this data `absorbed` is exactly `score >= 0.6` (72 items sit at
-the hold mark 0.55, held or judged 0.55; we cannot tell which). Eight absorbed items in early rounds would have been
-held by today's top-half cap, which was not yet in force then.
+**What is missing.** The snapshot predates PR #148 in mowrey/stimuli.network, which since 2026-12-12 publishes each
+reply's raw judge score and the rule that held it (`raw_score`, `held_by`). The stored `score` is the value after the
+holds, so on this data `absorbed` is exactly `score >= 0.6` (10 items sit at the hold mark 0.55, held or judged 0.55;
+we cannot tell which). On the paper threads no absorbed item would have been held by today's top-half cap.
 
 ## 3. Results
 
 Held-out split by lifecycle round, no leakage: train on round 1, test on rounds 2 and later.
-`node scripts/spark-gnn-eval.ts` reproduces every number (100 cluster-bootstrap reps, posts resampled).
+`node scripts/spark-gnn-eval.ts` reproduces every number (100 cluster-bootstrap reps, posts resampled). With only 3
+posts, the cluster bootstrap can draw just a handful of distinct samples, so its intervals describe these three threads,
+not Social in general.
 
-**Absorption (278 train items, 108 test, 52 positive).** The fixed gate on the stored score is perfect
-(accuracy 1.000, AUC 1.000) by construction, and so is a learned gate (theta = 0.576: any value in (0.55, 0.60]
-separates the data, so the bootstrap interval [0.575, 0.578] only restates that gap). This is a tautology, not a
-result: whether a learned gate on the judge's raw score beats theta = 0.6 plus the holds cannot be tested until
-`raw_score` and `held_by` are readable. Without any score, structure alone (weight, depth, parent, length, relay,
-round) reaches accuracy 0.574 and AUC 0.676 against a base rate of 0.519, with worse log-loss (1.385 vs 0.696):
-weak, overconfident signal.
+**Absorption (30 train items, 39 test, 16 positive).** The fixed gate on the stored score is perfect (accuracy 1.000,
+AUC 1.000) by construction, and so is a learned gate (theta = 0.574: any value in (0.55, 0.60] separates the data).
+This is a tautology, not a result: whether a learned gate on the judge's raw score beats theta = 0.6 plus the holds
+needs the raw scores. Without any score, structure alone (weight, depth, parent, length, relay, round) reaches accuracy
+0.487 and AUC 0.617 against a base-rate predictor at 0.410, with worse log-loss (1.018 vs 0.707): weak, overconfident
+signal, as before.
 
-**Version movement (25 train transitions, 14 test).** Predict the next version I_v from I_{v-1} and the round's
-replies with the residual layer, in a bag-of-stems space; score by cosine to the actual I_v.
+**Version movement (3 train transitions, 6 test).** Predict the next version I_v from I_{v-1} and the round's replies
+with the residual layer, in a bag-of-stems space; score by cosine to the actual I_v.
 
 | Model                          | theta | alpha | Train (round 1) | Test (rounds 2+) |
 | ------------------------------ | ----- | ----- | --------------- | ---------------- |
-| Copy (no update)               |       | 0     | 0.467           | 0.661            |
-| Fixed rules                    | 0.6   | 0.5   | 0.600           | **0.710**        |
-| Learned theta and alpha        | 0.575 | 0.677 | 0.619           | 0.670            |
-| Learned alpha, theta = 0.6     | 0.6   | 0.666 | 0.620           | 0.674            |
-| No gate, learned alpha         | 0     | 0.698 | 0.605           | 0.674            |
+| Copy (no update)               |       | 0     | 0.614           | 0.657            |
+| Fixed rules                    | 0.6   | 0.5   | 0.627           | 0.700            |
+| Learned theta and alpha        | 0.233 | 0.444 | 0.640           | 0.687            |
+| Learned alpha, theta = 0.6     | 0.6   | 0.366 | 0.634           | **0.705**        |
+| No gate, learned alpha         | 0     | 0.449 | 0.640           | 0.691            |
 
-Test difference, learned minus fixed: -0.039 (95% cluster-bootstrap interval -0.048 to -0.021). The learned model
-fits round 1 better and generalises worse. The reason is visible in the data: first versions move further from the
-original post (alpha fitted on round 1 about 0.67) than later versions do (alpha fitted in-sample on rounds 2+ about
-0.44), and the fixed 0.5 sits between them. Fitted on all 39 transitions: theta = 0.581 [0.567, 0.595],
-alpha = 0.593 [0.526, 0.674]. Gating helps a little on the training rounds (0.620 with theta = 0.6 vs 0.605 with no
-gate), so the replies Social absorbs do shape the next version more than the ones it holds.
+Test difference, learned theta and alpha minus fixed: -0.011 (cluster-bootstrap interval -0.014 to -0.008 over the
+3 threads). Fitted on all 9 transitions: theta = 0.605 [0.598, 0.609], alpha = 0.392 [0.369, 0.414].
 
-**Size caveat.** 39 transitions in 25 posts, 14 of them held out, from about one week of Social. The bootstrap
-resamples only those posts. This is enough to say that the round-1 fit does not carry over; it is not enough to
-propose different values for theta or alpha.
+**What still holds, and what does not.**
+
+- Still holds: learning theta and alpha on round 1 does not beat the fixed rules on later rounds (0.687 vs 0.700).
+  On these three threads a learned theta drifts far from 0.6 (0.233) without helping, so there is no case for a
+  different theta.
+- Still holds: the absorption result is a tautology on stored scores, and structure alone is a weak signal.
+- No longer holds: the earlier reading that first versions move further than later ones (alpha about 0.67 on round 1
+  vs 0.44 later). On the papers, round 1 fits alpha = 0.366 and later rounds 0.402 (in sample); that gap came from the
+  community posts. The "alpha schedule" idea in section 6 is therefore unsupported for now.
+- Changed: gating now helps on the held-out rounds (0.705 with theta = 0.6 vs 0.691 with no gate) but not on round 1
+  (0.634 vs 0.640). Both differences are small.
+- New and weak: on papers, versions move less than alpha = 0.5 would predict (all-data fit 0.392), and keeping theta = 0.6
+  with a smaller alpha scores best on the test rounds (0.705 vs 0.700 fixed). Six test transitions in three threads
+  cannot support changing alpha.
+
+**Size caveat.** 9 transitions in 3 posts, 6 of them held out. This is enough to say nothing here argues for changing
+theta or alpha; it is not enough to propose different values.
 
 ## 4. Claims as experiments
 
@@ -103,8 +117,8 @@ On a tree, G0'(1) = delta E[d] decides survival, but it only replaces n by the m
 matter. On a network, large cascades appear while delta E[d] < 1 once delta E[d(d-1)]/E[d] > 1 (graph threshold
 delta = 0.072 vs tree threshold 0.414): the hub effect is real, but it is set by the excess-degree generating
 function G1'(1), not by G'(1) of the degree law. This agrees with the paper's existing Limitations item on tree-like
-propagation. "Exponent about 2.5" is not testable here: Social's capabilities are bounded in [0, 1] (0.49 to 0.82
-in the archived community posts), and the claim cites no data.
+propagation. "Exponent about 2.5" is not testable here: Social's capabilities are bounded in [0, 1], and the claim cites no
+data.
 
 **Proof in the Open, lifecycle version 1:** "k(lambda) = 124 (lambda/10) keeps lambda delta < 0.1." Verdict:
 **not testable here.** stimulian has no block-rate, delay or anticone model; the paper's own simulation lives in
@@ -112,20 +126,21 @@ mowrey/stimuli.network `scripts/paper/proof_sim.py`.
 
 ## 5. Limits
 
-- No raw judge scores, so the absorption gate cannot be learned on its real input.
+- No raw judge scores in this snapshot, so the absorption gate cannot be learned on its real input.
+- Papers only since 2026-12-12: 3 threads, 9 versions. Too few for intervals that generalise.
 - Bags of stems are a crude stand-in for the sentence embeddings Social uses for fit and fidelity; chosen so the
   prototype needs no model calls.
 - Version texts are written by a model told to use alpha = 0.5, so "movement" partly measures how the writer follows
   that instruction, not only how the ideas moved.
-- One week, 25 posts; a Groq judge whose behaviour may drift.
+- About four days of paper discussion, 3 posts; a Groq judge whose behaviour may drift.
 
 ## 6. How it could later feed Social (not done here)
 
-1. Expose `raw_score` and `held_by` read-only (API or archive bundle), then rerun `spark-gnn-eval.ts` with the raw
-   score as the gate input. This is the only test that can say whether a learned theta beats 0.6 plus the holds.
+1. `raw_score` and `held_by` are now read-only in the API and archive bundle (PR #148); rerun `spark-gnn-eval.ts` with
+   the raw score as the gate input once enough paper rounds carry it. This is the only test that can say whether a learned theta beats 0.6 plus the holds.
 2. If a learned theta then wins on held-out rounds with an interval that excludes 0.6, show it as a suggestion beside
    the fixed value behind a flag, never as the value convergence uses, and keep theta = 0.6 until the paper and code
    change together.
-3. Re-check alpha by round index: the round-1 vs later gap suggests a schedule (Corollary 1 already allows alpha_t)
-   rather than a single new constant, but 14 later transitions cannot settle it.
+3. Re-check alpha as paper rounds accumulate: on the papers alone versions move less than alpha = 0.5 predicts
+   (fit 0.392), and the round-1 vs later gap seen with community posts did not survive their removal.
 4. Run `spark-claims.ts` on each new lifecycle version that states a number the cascade or convergence model covers.
