@@ -100,6 +100,32 @@ test("escrow refuses mainnet unless explicitly allowed and legally reviewed", ()
   assert.match(buildEscrow({ ...params, network: "kaspa-mainnet", allowMainnet: true, gates: REVIEWED }).address, /^kaspa:p/);
 });
 
+// Proof in the Open, Limitations: after the refund time T both branches are
+// spendable, so release and refund can race. The script makes that so by
+// construction: only the refund branch is time-gated, and the release branch
+// carries no time condition and no other key, so T never closes it.
+test("after the refund time both escrow branches are spendable", () => {
+  const tokens = buildEscrow(params).asm.split(" ");
+  const iff = tokens.indexOf("OP_IF");
+  const els = tokens.indexOf("OP_ELSE");
+  const end = tokens.indexOf("OP_ENDIF");
+  assert.ok(iff >= 0 && iff < els && els < end, "one OP_IF / OP_ELSE / OP_ENDIF");
+  assert.equal(tokens.filter((t) => t === "OP_IF").length, 1);
+  const release = tokens.slice(iff + 1, els);
+  const refund = tokens.slice(els + 1, end);
+  // release: any two of the three keys, no timelock, so it stays valid at and after T
+  assert.ok(!release.includes("OP_CHECKLOCKTIMEVERIFY"));
+  assert.ok(!release.includes("OP_CHECKSEQUENCEVERIFY"));
+  assert.deepEqual(release, ["OP_2", K.a, K.b, K.c, "OP_3", "OP_CHECKMULTISIG"]);
+  // refund: gated on T, then the client's key alone
+  assert.deepEqual(refund.slice(1), ["OP_CHECKLOCKTIMEVERIFY", K.a, "OP_CHECKSIG"]);
+  // the spend scripts pick a branch with the selector, so both are available at once
+  const e = buildEscrow(params);
+  const s = (n: string) => n.repeat(65);
+  assert.ok(releaseSignatureScript(e.redeemScript, { contractor: s("bb"), verifier: s("cc") }).includes("51"));
+  assert.ok(refundSignatureScript(e.redeemScript, s("aa")).startsWith("41" + s("aa") + "00"));
+});
+
 test("escrow rejects bad parameters", () => {
   assert.throws(() => buildRedeemScript({ ...params, verifierPubKey: K.a }), /must all differ/);
   assert.throws(() => buildRedeemScript({ ...params, clientPubKey: "02" + K.a }), /x-only/);
