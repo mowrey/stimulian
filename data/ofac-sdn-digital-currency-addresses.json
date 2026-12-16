@@ -1,10 +1,10 @@
 {
  "schema": "stimuli.ofac-sdn-addresses/v1",
  "source": "https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.XML",
- "sourceSha256": "8a8e2c8b2fd2d56dcb8be01a3f82ef795f00887124fe15ed4acd6abe410135c5",
- "publishDate": "2026-11-20",
- "generatedAt": "2026-11-23T13:56:15Z",
- "sdnEntryCount": 19599,
+ "sourceSha256": "ad1b13b6a99ad7405d35823e3415f71d249643a4bad0b49bc59a3937982442b5",
+ "publishDate": "2026-12-15",
+ "generatedAt": "2026-12-16T09:22:53.006Z",
+ "sdnEntryCount": 19643,
  "addressCount": 1078,
  "byCurrency": {
   "ARB": 1,
