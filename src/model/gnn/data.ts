@@ -74,10 +74,24 @@ export interface Transition {
 }
 
 /**
+ * A version a scoring pass did not write: each round post after a thread's first opens by copying the
+ * thread's latest version with `responses` 0 (Social's openRound), and a reground or tightened version is
+ * written the same way. It is the starting point of the next transition, never a transition itself.
+ */
+export function isCopiedVersion(v: DataVersion): boolean {
+  return v.responses === 0;
+}
+
+/**
  * Rebuild each round that wrote a version: the post's scored items with round = v that were
- * absorbed or created no later than version v. (Items held in later rounds also carry round = v
- * but are created after it.) On the snapshot this reproduces every version's stored
- * `responses` and `absorbed` counts.
+ * absorbed or created no later than version v. Copied versions (isCopiedVersion) wrote nothing and
+ * are skipped, but stay the `prev` of the next version.
+ *
+ * Social stores `round = version` for every scored item, and a pass that cuts no version (held,
+ * quiet, refused by the grounding rules, or settled) writes the current version's number too, so a
+ * version's own pass is not the only one with its round number (since about 2026-12-18). A version's
+ * `responses` and `absorbed` count only the pass that cut it, so the rebuilt round holds at least
+ * that many items (roundInvariant). On the 2026-12-12 snapshot the counts match exactly.
  */
 export function transitions(d: Dataset): Transition[] {
   const posts = new Map(d.posts.map((p) => [p.post, p]));
@@ -87,6 +101,7 @@ export function transitions(d: Dataset): Transition[] {
   for (const [post, vs] of byPost) {
     vs.sort((a, b) => a.version - b.version);
     vs.forEach((v, i) => {
+      if (isCopiedVersion(v)) return;
       const prev = i === 0 ? (posts.get(post)?.idea0 ?? []) : vs[i - 1].idea;
       const items = d.items.filter(
         (it) => it.post === post && it.round === v.version && (it.absorbed || Date.parse(it.createdAt) <= Date.parse(v.createdAt)),
@@ -95,6 +110,33 @@ export function transitions(d: Dataset): Transition[] {
     });
   }
   return out.sort((a, b) => a.post.localeCompare(b.post) || a.version - b.version);
+}
+
+/**
+ * The dataset check the nightly rebuild must pass: every version a scoring pass wrote has a rebuilt
+ * round with at least its stored `responses` items and `absorbed` absorbed items (passes that cut no
+ * version add items with the same round number, never remove any), and every copied version is
+ * skipped. Returns one line per violation; empty when the dataset is consistent.
+ */
+export function roundInvariant(d: Dataset): string[] {
+  const out: string[] = [];
+  const tr = new Map(transitions(d).map((t) => [`${t.post}/${t.version}`, t]));
+  for (const v of d.versions) {
+    const t = tr.get(`${v.post}/${v.version}`);
+    if (isCopiedVersion(v)) {
+      if (t) out.push(`${v.post} v${v.version}: a copied version must not be a transition`);
+      continue;
+    }
+    if (!t) {
+      out.push(`${v.post} v${v.version}: no transition`);
+      continue;
+    }
+    if (v.responses != null && t.items.length < v.responses)
+      out.push(`${v.post} v${v.version}: ${t.items.length} items < ${v.responses} responses`);
+    const absorbed = t.items.filter((it) => it.absorbed).length;
+    if (v.absorbed != null && absorbed < v.absorbed) out.push(`${v.post} v${v.version}: ${absorbed} absorbed < ${v.absorbed}`);
+  }
+  return out;
 }
 
 /** Every scoring round (including rounds that wrote no version), for the absorption task and the cap rule. */
