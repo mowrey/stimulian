@@ -3,7 +3,16 @@ import { test } from "node:test";
 import { mulberry32, cumulativeValue } from "../src/model/cascade.ts";
 import { convergeStep, type Contribution } from "../src/model/convergence.ts";
 import { degreeMoments, paretoDegree, proofLambdaDelta, sparkSupercriticality, treeSurvival } from "../src/model/gnn/claims.ts";
-import { embedTransition, loadDataset, rounds, transitions } from "../src/model/gnn/data.ts";
+import {
+  embedTransition,
+  isCopiedVersion,
+  loadDataset,
+  roundInvariant,
+  rounds,
+  transitions,
+  type Dataset,
+  type DataItem,
+} from "../src/model/gnn/data.ts";
 import {
   attention,
   capTopHalf,
@@ -118,17 +127,84 @@ test("dataset: public snapshot, no names or handles, and the rounds rebuild ever
   const raw = JSON.stringify(d);
   for (const k of ["author", "handle", "author_name", "name"]) assert.ok(!raw.includes(`"${k}":`), `dataset must not carry ${k}`);
   const tr = transitions(d);
-  assert.equal(tr.length, d.versions.length);
-  for (const t of tr) {
-    const v = d.versions.find((x) => x.post === t.post && x.version === t.version)!;
-    assert.equal(t.items.length, v.responses);
-    assert.equal(t.items.filter((it) => it.absorbed).length, v.absorbed);
-  }
+  assert.equal(tr.length, d.versions.filter((v) => !isCopiedVersion(v)).length);
+  assert.deepEqual(roundInvariant(d), []);
   assert.equal(rounds(d).flat().length, d.items.length);
   // Social stores score after its holds, so absorbed is exactly score >= theta.
   for (const it of d.items) assert.equal(it.absorbed, it.score >= FIXED.theta);
   const e = embedTransition(tr[0]);
   assert.ok(Math.abs(cosine(e.prev, e.prev) - 1) < 1e-12);
+});
+
+test("dataset: passes that cut no version and copied round-start versions keep the check true (2d)", () => {
+  const item = (id: string, round: number, score: number, createdAt: string): DataItem => ({
+    post: "p",
+    postKind: "paper",
+    id,
+    kind: "comment",
+    round,
+    score,
+    weight: 0.25,
+    absorbed: score >= FIXED.theta,
+    depth: 0,
+    parentAbsorbed: false,
+    chars: 100,
+    slot: "c1",
+    hop: 0,
+    fidelity: 1,
+    createdAt,
+    stems: ["spark", id],
+  });
+  const d: Dataset = {
+    source: "synthetic",
+    note: "",
+    posts: [{ post: "p", kind: "paper", idea0: ["spark"] }],
+    items: [
+      // The pass that cut version 1: three responses, two absorbed.
+      item("a", 1, 0.8, "2026-12-20T10:00:00Z"),
+      item("b", 1, 0.7, "2026-12-20T10:01:00Z"),
+      item("c", 1, 0.4, "2026-12-20T10:02:00Z"),
+      // A held pass after version 1 (no version cut): its items carry round 1 too.
+      item("d", 1, 0.3, "2026-12-20T11:00:00Z"),
+      item("e", 1, 0.65, "2026-12-20T11:01:00Z"),
+      // A straggler written while version 1 was being cut, scored in the next pass.
+      item("f", 1, 0.5, "2026-12-20T10:04:00Z"),
+      // Round 2 opens with a copy of version 1 as version 2 (responses 0); a quiet pass scores under 2,
+      // then the pass that cuts version 3.
+      item("g", 2, 0.62, "2026-12-21T09:00:00Z"),
+      item("h", 3, 0.9, "2026-12-21T10:00:00Z"),
+      item("i", 3, 0.2, "2026-12-21T10:01:00Z"),
+    ],
+    versions: [
+      { post: "p", version: 1, createdAt: "2026-12-20T10:05:00Z", idea: ["spark", "a"], responses: 3, absorbed: 2, change: 0.2, fit: 0.9 },
+      { post: "p", version: 2, createdAt: "2026-12-21T08:00:00Z", idea: ["spark", "a"], responses: 0, absorbed: 0, change: 0, fit: null },
+      {
+        post: "p",
+        version: 3,
+        createdAt: "2026-12-21T10:05:00Z",
+        idea: ["spark", "a", "h"],
+        responses: 2,
+        absorbed: 1,
+        change: 0.2,
+        fit: 0.9,
+      },
+    ],
+  };
+  const tr = transitions(d);
+  assert.deepEqual(
+    tr.map((t) => t.version),
+    [1, 3],
+    "the copied version is no transition",
+  );
+  assert.deepEqual(tr[1].prev, ["spark", "a"], "the copied version is the next version's starting point");
+  // Exact equality no longer holds (the straggler and the held pass's absorbed reply share round 1) ...
+  assert.ok(tr[0].items.length > 3);
+  // ... but the check does: at least the cutting pass's items, and nothing lost.
+  assert.deepEqual(roundInvariant(d), []);
+  assert.equal(rounds(d).flat().length, d.items.length);
+  // A version with fewer rebuilt items than it counted is still caught.
+  const lost = { ...d, items: d.items.filter((it) => !["a", "b", "c", "e", "f"].includes(it.id)) };
+  assert.deepEqual(roundInvariant(lost), ["p v1: 0 items < 3 responses", "p v1: 0 absorbed < 2"]);
 });
 
 test("trainer: gradient descent recovers alpha from synthetic transitions", () => {
