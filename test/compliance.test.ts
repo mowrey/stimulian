@@ -48,7 +48,7 @@ test("mainnet co-signing needs opt-in and the legal-review gate", () => {
     outputs: [{ address: C, amountSompi: 10n }],
     contractorAddress: C,
     clientAddress: K,
-    proof: { valid: true, specSha256: "ab".repeat(32), verifierEscrowKey: ESCROW_KEY.xOnlyPublicKey },
+    proof: { valid: true, specSha256: "ab".repeat(32), verifierEscrowKey: ESCROW_KEY.xOnlyPublicKey, payoutSompi: 10n },
     verifierEscrowKey: ESCROW_KEY.xOnlyPublicKey,
     escrowKeyAttestation: attestEscrowKey(ESCROW_KEY.xOnlyPublicKey, "kaspa-mainnet", PROOF_KEY.privatePem, new Date(), {
       allowMainnet: true,

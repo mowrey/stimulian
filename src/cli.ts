@@ -31,6 +31,9 @@ const USAGE = `stimulian — Stimuli Network milestone verifier
                 (keys: 32-byte x-only Schnorr, hex; testnet only)
   cosign-check  --request <cosign.json> --trusted-key <base64>... [--denylist <file>] [--operator <address>]...
                 (verifier policy check before co-signing a release; exit 0 = allowed.
+                 A contractor release needs proof.payoutSompi (the proof's payout.amountSompi); its contractor
+                 outputs must total at least that minus 0.1 KAS. A client release needs disputeResolution (a
+                 stimuli.dispute-resolution/v1 record) and disputeResolutionId = its SHA-256; outputs must match it exactly.
                  The request's verifierEscrowKey must be attested (escrowKeyAttestation) by a --trusted-key.
                  Always screens against the bundled OFAC SDN address list, data/; --denylist adds more.
                  [--refund-after <DAA score | ISO date> [--current-daa <score>]] warns when a release is at or near the refund time.
@@ -238,6 +241,12 @@ async function main(): Promise<number> {
         return { address: String(o.address), amountSompi: BigInt(o.amountSompi) };
       }),
     };
+    // proof.payoutSompi arrives as a JSON string or number: the proof payload's payout.amountSompi.
+    const rawPayout = (raw.proof as { payoutSompi?: unknown } | undefined)?.payoutSompi;
+    if (req.proof && rawPayout !== undefined) {
+      if (!/^\d+$/.test(String(rawPayout))) throw new Error("proof.payoutSompi must be an integer");
+      req.proof = { ...req.proof, payoutSompi: BigInt(String(rawPayout)) };
+    }
     if (values["refund-after"] !== undefined) {
       req.refundLockTime = parseLockTime(values["refund-after"]);
       req.nowMs = BigInt(Date.now());

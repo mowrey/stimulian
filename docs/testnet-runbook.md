@@ -115,7 +115,11 @@ npm run testnet -- release --name release-demo --proof proof.json --trusted-key 
 `release` pays the escrow value minus the SDK's minimum fee to the contractor
 address. The verifier refuses if the proof is invalid, is for another spec,
 does not name the escrow's verifier key with an attestation from the trusted
-proof key, or any output pays an address other than the agreed contractor/client.
+proof key, any output pays an address other than the agreed contractor/client,
+or the contractor gets less than the proof's payout (`payout.amountSompi`)
+minus 0.1 KAS. So fund the escrow with the spec's payout: the example spec
+pays 1500 TKAS, over `fund`'s 1000 TKAS cap, so for a 5 TKAS run use a copy of
+the spec with `"amountSompi": "500000000"`.
 (The 2026-11-30 runs below predate the attestation check.)
 
 ## 3. Fund → refund (CLTV)

@@ -650,7 +650,7 @@ describe("cosign-check", () => {
       contractorAddress: addr(2),
       clientAddress: addr(1),
       outputs: [{ address: addr(2), amountSompi: "150000000000" }],
-      proof: { valid: true, specSha256: SPEC_HASH, verifierEscrowKey: ESCROW_KEY },
+      proof: { valid: true, specSha256: SPEC_HASH, verifierEscrowKey: ESCROW_KEY, payoutSompi: "150000000000" },
       verifierEscrowKey: ESCROW_KEY,
       escrowKeyAttestation: attestEscrowKey(ESCROW_KEY, "kaspa-testnet-10", PROOF_KEY.privatePem),
       ...overrides,

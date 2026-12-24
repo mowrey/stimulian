@@ -42,10 +42,16 @@ signs:
 
 - with the contractor: needs a valid proof for the exact spec hash the escrow is
   bound to, and pays only the agreed contractor address (change may go to the
-  agreed client address);
-- with the client: needs the id of a written dispute resolution both parties
-  signed; otherwise the client waits for the timelocked refund, which needs no
-  one else;
+  agreed client address). The contractor outputs must total at least the
+  proof's signed payout amount minus the verifier's maximum fee (0.1 KAS by
+  default), so a release cannot pay the contractor a token amount and return
+  the rest to the client;
+- with the client: needs a written dispute resolution both parties signed, as a
+  `stimuli.dispute-resolution/v1` record committing to the spec hash, network,
+  both addresses and the exact amount each party gets; the request's
+  `disputeResolutionId` must be the SHA-256 of that record's canonical JSON, and
+  the transaction must pay exactly those amounts. Otherwise the client waits for
+  the timelocked refund, which needs no one else;
 - never pays an operator address, never runs on mainnet, and refuses any
   address on the OFAC SDN list (bundled) or an extra denylist.
 

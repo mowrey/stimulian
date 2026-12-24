@@ -8,10 +8,16 @@
 // Invariants (see docs/compliance.md):
 //   1. Contractor + verifier: only after a valid milestone proof for the exact
 //      spec the escrow is bound to, and only paying the agreed contractor
-//      address (change may return to the agreed client address).
+//      address (change may return to the agreed client address). The
+//      contractor output(s) must total at least the proof's signed payout
+//      amount minus the verifier's maximum network fee, so a release cannot pay
+//      the contractor a token amount and hand the rest back to the client.
 //   2. Client + verifier: only under a written dispute resolution both parties
-//      signed (an id is required), paying only the agreed client and/or
-//      contractor addresses. Otherwise the client waits for the timelocked
+//      signed, paying only the agreed client and/or contractor addresses. The
+//      resolution is a record (DisputeResolution) that commits to the spec, the
+//      network, both addresses and the exact per-party amounts; its id is the
+//      SHA-256 of its canonical JSON, and the transaction's outputs must pay
+//      exactly those amounts. Otherwise the client waits for the timelocked
 //      refund, which needs no one else.
 //   3. Never pay the verifier, Stimuli Network, or any other operator address
 //      from escrow. Fees, if ever charged, are invoiced separately; taking
@@ -35,8 +41,41 @@ import { normalizeAddress, screenAddresses } from "../compliance/screening.ts";
 import { mainnetAllowed, type LegalGates } from "../compliance/gates.ts";
 import { LOCK_TIME_THRESHOLD } from "./escrow.ts";
 import { verifyEscrowKeyAttestation, type EscrowKeyAttestation } from "../attestation.ts";
+import { canonicalJson } from "../canonical.ts";
+import { createHash } from "node:crypto";
 
 export const PLATFORM_FEE_FROM_ESCROW = false as const;
+
+/**
+ * The most the verifier lets a contractor release leave to the network fee by
+ * default (0.1 KAS; a one-output escrow release needs well under 0.01 KAS).
+ * The contractor output(s) must total at least payout - this.
+ */
+export const DEFAULT_MAX_RELEASE_FEE_SOMPI = 10_000_000n;
+
+export const DISPUTE_RESOLUTION_SCHEMA = "stimuli.dispute-resolution/v1";
+
+/**
+ * A written dispute resolution both parties signed, as the verifier checks it.
+ * Amounts are decimal sompi strings (canonical JSON has no bigint). Its id is
+ * disputeResolutionId(record): the commitment the parties sign and the
+ * co-sign request names, binding the spec, both addresses and the exact split.
+ */
+export interface DisputeResolution {
+  schema: typeof DISPUTE_RESOLUTION_SCHEMA;
+  reference: string; // the parties' own label for it, e.g. "DR-2026-004"
+  specSha256: string;
+  network: Network;
+  clientAddress: string;
+  contractorAddress: string;
+  toClientSompi: string;
+  toContractorSompi: string;
+}
+
+/** SHA-256 (hex) of the record's canonical JSON: the dispute resolution id. */
+export function disputeResolutionId(record: DisputeResolution): string {
+  return createHash("sha256").update(canonicalJson(record)).digest("hex");
+}
 
 export interface TxOutput {
   address: string;
@@ -56,9 +95,13 @@ export interface CosignRequest {
   verifierEscrowKey: string;
   // The proof key's attestation of verifierEscrowKey (src/attestation.ts).
   escrowKeyAttestation?: EscrowKeyAttestation;
-  // A checked proof (verifyProof): valid, its spec, and the escrow key it names.
-  proof?: { valid: boolean; specSha256: string; verifierEscrowKey?: string };
-  disputeResolutionId?: string; // required for client + verifier
+  // A checked proof (verifyProof): valid, its spec, the escrow key it names,
+  // and the payout amount its signed payload states (payload.payout.amountSompi).
+  proof?: { valid: boolean; specSha256: string; verifierEscrowKey?: string; payoutSompi?: bigint };
+  // Client + verifier: the dispute resolution record and its id
+  // (disputeResolutionId(record)); both are required.
+  disputeResolutionId?: string;
+  disputeResolution?: DisputeResolution;
   // The escrow's refund time T (DAA score or Unix ms) and the chain's present
   // (Unix ms, and the DAA score for a DAA-score T). When given, a release at or
   // near T carries a warning: from T on, release and the client's refund are
@@ -76,6 +119,9 @@ export interface CosignPolicy {
   trustedProofKeys?: Iterable<string>;
   allowMainnet?: boolean;
   gates?: LegalGates; // defaults to LEGAL_GATES (mainnet locked)
+  // Most of the payout a contractor release may leave to the network fee
+  // (default DEFAULT_MAX_RELEASE_FEE_SOMPI). The verifier's rule, not the requester's.
+  maxReleaseFeeSompi?: bigint;
 }
 
 export interface CosignDecision {
@@ -113,6 +159,82 @@ function checkAddress(a: string, network: Network, label: string, reasons: strin
   } catch (e) {
     reasons.push(`${label} ${a} is not a valid Kaspa address (${(e as Error).message})`);
   }
+}
+
+const totalTo = (outputs: TxOutput[], address: string): bigint =>
+  outputs.filter((o) => normalizeAddress(o.address) === address).reduce((a, o) => a + o.amountSompi, 0n);
+
+// Invariant 1: the contractor gets the agreed payout, less at most the allowed fee.
+function checkPayoutAmount(req: CosignRequest, policy: CosignPolicy, contractor: string, reasons: string[]): void {
+  const payout = req.proof?.payoutSompi;
+  if (typeof payout !== "bigint" || payout <= 0n) {
+    reasons.push("contractor release needs the payout amount from the proof's signed payload (proof.payoutSompi)");
+    return;
+  }
+  const maxFee = policy.maxReleaseFeeSompi ?? DEFAULT_MAX_RELEASE_FEE_SOMPI;
+  if (typeof maxFee !== "bigint" || maxFee < 0n) {
+    reasons.push("maxReleaseFeeSompi must be a non-negative bigint");
+    return;
+  }
+  const paid = totalTo(req.outputs, contractor);
+  const floor = payout - maxFee;
+  if (paid < floor)
+    reasons.push(
+      `contractor outputs total ${paid} sompi, below the agreed payout ${payout} minus the allowed fee ${maxFee} (at least ${floor} required)`,
+    );
+}
+
+// Invariant 2: the release pays exactly the split a dispute resolution record
+// commits to, for this spec, network and these parties.
+function checkDisputeResolution(req: CosignRequest, contractor: string, client: string | undefined, reasons: string[]): void {
+  const missing =
+    "client + verifier release needs a written dispute resolution signed by both parties; otherwise the client uses the timelocked refund";
+  const id = req.disputeResolutionId?.trim().toLowerCase();
+  const r = req.disputeResolution;
+  if (!id || !r) {
+    reasons.push(id ? `${missing} (the dispute resolution record is missing)` : missing);
+    return;
+  }
+  if (!client) {
+    reasons.push("a dispute resolution release needs the agreed client address");
+    return;
+  }
+  if (client === contractor) {
+    reasons.push("a dispute resolution release needs distinct client and contractor addresses");
+    return;
+  }
+  if (r.schema !== DISPUTE_RESOLUTION_SCHEMA) {
+    reasons.push(`dispute resolution must be a ${DISPUTE_RESOLUTION_SCHEMA} record`);
+    return;
+  }
+  let committed: string;
+  try {
+    committed = disputeResolutionId(r);
+  } catch (e) {
+    reasons.push(`dispute resolution record is malformed (${(e as Error).message})`);
+    return;
+  }
+  if (id !== committed) reasons.push("disputeResolutionId does not match the SHA-256 of the dispute resolution record");
+  if (r.specSha256 !== req.specSha256) reasons.push("dispute resolution is for a different spec than the escrow is bound to");
+  if (r.network !== req.network) reasons.push(`dispute resolution is for ${String(r.network)}, not ${req.network}`);
+  if (typeof r.clientAddress !== "string" || normalizeAddress(r.clientAddress) !== client)
+    reasons.push("dispute resolution names a different client address");
+  if (typeof r.contractorAddress !== "string" || normalizeAddress(r.contractorAddress) !== contractor)
+    reasons.push("dispute resolution names a different contractor address");
+  const amount = (v: unknown, label: string): bigint | undefined => {
+    if (typeof v === "string" && /^(0|[1-9]\d*)$/.test(v)) return BigInt(v);
+    reasons.push(`dispute resolution ${label} must be a non-negative integer string of sompi`);
+    return undefined;
+  };
+  const toClient = amount(r.toClientSompi, "toClientSompi");
+  const toContractor = amount(r.toContractorSompi, "toContractorSompi");
+  if (toClient === undefined || toContractor === undefined) return;
+  if (toClient + toContractor === 0n) reasons.push("dispute resolution pays nothing to either party");
+  const paidClient = totalTo(req.outputs, client);
+  const paidContractor = totalTo(req.outputs, contractor);
+  if (paidClient !== toClient) reasons.push(`outputs pay the client ${paidClient} sompi; the dispute resolution says exactly ${toClient}`);
+  if (paidContractor !== toContractor)
+    reasons.push(`outputs pay the contractor ${paidContractor} sompi; the dispute resolution says exactly ${toContractor}`);
 }
 
 export function verifierCosignDecision(req: CosignRequest, policy: CosignPolicy = {}): CosignDecision {
@@ -168,12 +290,9 @@ export function verifierCosignDecision(req: CosignRequest, policy: CosignPolicy 
       );
     if (!req.outputs.some((o) => normalizeAddress(o.address) === contractor))
       reasons.push("contractor release must pay the contractor address");
+    else checkPayoutAmount(req, policy, contractor, reasons);
   } else if (req.cosignWith === "client") {
-    if (!req.disputeResolutionId?.trim()) {
-      reasons.push(
-        "client + verifier release needs a written dispute resolution signed by both parties; otherwise the client uses the timelocked refund",
-      );
-    }
+    checkDisputeResolution(req, contractor, client, reasons);
   } else {
     reasons.push("cosignWith must be contractor or client");
   }
