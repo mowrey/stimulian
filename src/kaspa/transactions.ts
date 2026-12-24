@@ -119,11 +119,31 @@ function sum(xs: bigint[]): bigint {
   return xs.reduce((a, b) => a + b, 0n);
 }
 
+export const MASS_LIMIT_ERROR = "transaction exceeds the standard mass limit (an output is too small, or too many inputs)";
+
 /** Minimum fee for `tx` as the SDK computes it (compute + storage mass). */
 export function requiredFee(sdk: KaspaSdk, network: Network, tx: SdkTransaction): bigint {
   const fee = sdk.calculateTransactionFee(sdkNetworkId(network), tx);
-  if (fee === undefined) throw new Error("transaction exceeds the standard mass limit (an output is too small, or too many inputs)");
+  if (fee === undefined) throw new Error(MASS_LIMIT_ERROR);
   return fee;
+}
+
+// Kaspa (rusty-kaspa v2.1.0, the pinned SDK) has no separate dust-output rule:
+// KIP-9 storage mass is what prices small outputs, and an output small enough
+// to be "dust" pushes the transaction past the standard mass limit, where the
+// SDK returns no fee and requiredFee throws. So sub-dust change or remainders
+// are never built; this names the output that caused it.
+function explainMassLimit<T>(what: string, amount: bigint, f: () => T): T {
+  try {
+    return f();
+  } catch (e) {
+    if ((e as Error).message === MASS_LIMIT_ERROR && amount > 0n)
+      throw new Error(
+        `${what} of ${amount} sompi is too small to carry under Kaspa's storage-mass limit (KIP-9); it is refused, not given to fees. ${MASS_LIMIT_ERROR}`,
+        { cause: e },
+      );
+    throw e;
+  }
 }
 
 function paidFee(tx: SdkTransaction, inputTotal: bigint): bigint {
@@ -175,12 +195,14 @@ export function buildFundingTransaction(sdk: KaspaSdk, req: FundingRequest): Bui
   };
   // Mass (and so the fee) depends on the change value (storage mass), so size
   // the fee on the real change amount and confirm it still covers itself.
-  let fee = feeWithPlaceholderSigs(sdk, req.escrow.network, build(total - req.amountSompi));
+  let fee = explainMassLimit("change", total - req.amountSompi, () =>
+    feeWithPlaceholderSigs(sdk, req.escrow.network, build(total - req.amountSompi)),
+  );
   for (let i = 0; i < 3; i++) {
     const change = total - req.amountSompi - fee;
     if (change < 0n) throw new Error(`UTXOs hold ${total} sompi; need ${req.amountSompi + fee} (amount + fee)`);
     const tx = build(change);
-    const need = feeWithPlaceholderSigs(sdk, req.escrow.network, tx);
+    const need = explainMassLimit("change", change, () => feeWithPlaceholderSigs(sdk, req.escrow.network, tx));
     if (need <= fee) return { tx, feeSompi: paidFee(tx, total) };
     fee = need;
   }
@@ -409,10 +431,18 @@ export function buildDisputeSettlement(sdk: KaspaSdk, req: SettlementRequest): B
     return out;
   };
   const base = { escrow: req.escrow, params: req.params, utxo: req.utxo };
+  // Name the smaller output if the split hits the storage-mass limit.
+  const smaller = (toClient: bigint): [string, bigint] =>
+    req.toContractorSompi > 0n && (toClient <= 0n || req.toContractorSompi < toClient)
+      ? ["the contractor's share", req.toContractorSompi]
+      : ["the client's remainder", toClient];
   // Storage mass depends on the output values, so settle the fee on the real split.
-  let fee = estimateSpendFee(sdk, { ...base, outputs: outputs(0n) }, "release");
+  let fee = explainMassLimit(...smaller(total - req.toContractorSompi), () =>
+    estimateSpendFee(sdk, { ...base, outputs: outputs(0n) }, "release"),
+  );
   for (let i = 0; i < 3; i++) {
-    const need = estimateSpendFee(sdk, { ...base, outputs: outputs(fee) }, "release");
+    const toClient = total - req.toContractorSompi - fee;
+    const need = explainMassLimit(...smaller(toClient), () => estimateSpendFee(sdk, { ...base, outputs: outputs(fee) }, "release"));
     if (need <= fee) return buildReleaseTransaction(sdk, { ...base, outputs: outputs(fee) });
     fee = need;
   }

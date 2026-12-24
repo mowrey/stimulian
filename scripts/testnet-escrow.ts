@@ -305,7 +305,12 @@ async function main(): Promise<void> {
           cosignWith: "contractor",
           contractorAddress: addr("contractor"),
           clientAddress: addr("client"),
-          proof: { valid: true, specSha256: proof.payload.specSha256, verifierEscrowKey: proof.payload.verifierEscrowKey },
+          proof: {
+            valid: true,
+            specSha256: proof.payload.specSha256,
+            verifierEscrowKey: proof.payload.verifierEscrowKey,
+            payoutSompi: BigInt(proof.payload.payout.amountSompi),
+          },
           escrowKeyAttestation: proof.escrowKeyAttestation,
         },
         { denylist: new Set(loadBundledSdnList().denylist), trustedProofKeys: [trusted] },

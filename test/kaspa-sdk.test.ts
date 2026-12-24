@@ -28,6 +28,7 @@ import { encodeAddress, PREFIX, VERSION } from "../src/kaspa/address.ts";
 import { generateEscrowKey, loadEscrowKey } from "../src/kaspa/escrow-key.ts";
 import { generateVerifierKey } from "../src/proof.ts";
 import { blake2b } from "../src/kaspa/blake2b.ts";
+import { DISPUTE_RESOLUTION_SCHEMA, disputeResolutionId, type DisputeResolution } from "../src/kaspa/policy.ts";
 import { buildEscrow, buildRedeemScript, refundSignatureScript, releaseSignatureScript, type EscrowParams } from "../src/kaspa/escrow.ts";
 import { disassemble, hex, OP, ScriptBuilder } from "../src/kaspa/script.ts";
 import { loadKaspaSdk, SDK_PIN, sdkDir, sdkInstalled, verifySdkFiles, type KaspaSdk } from "../src/kaspa/sdk.ts";
@@ -326,7 +327,7 @@ function releaseRequest(p: ReturnType<typeof parties>, k: KaspaSdk, to = p.contr
 const PROOF_KEY = generateVerifierKey();
 const TRUST = { trustedProofKeys: [PROOF_KEY.publicKey] };
 const attested = (p: ReturnType<typeof parties>) => ({
-  proof: { valid: true, specSha256: SPEC, verifierEscrowKey: p.params.verifierPubKey },
+  proof: { valid: true, specSha256: SPEC, verifierEscrowKey: p.params.verifierPubKey, payoutSompi: ESCROW_UTXO.amountSompi },
   escrowKeyAttestation: attestEscrowKey(p.params.verifierPubKey, NET, PROOF_KEY.privatePem),
 });
 
@@ -564,6 +565,189 @@ test("release: keys must match the party, fees must cover the SDK minimum, outpu
   assert.throws(
     () => buildReleaseTransaction(k, { ...releaseRequest(p, k), params: { ...p.params, refundLockTime: LOCK + 1n } }),
     /do not produce this escrow/,
+  );
+});
+
+// ---------------------------------------------------------------- escrow/fee regressions
+
+test("regression: the verifier refuses a release that pays the contractor a token amount and the rest to the client", { skip }, () => {
+  const k = sdk();
+  const p = parties(k);
+  // 1 KAS to the contractor (1 sompi would already break the storage-mass limit), the rest back to the client.
+  const probe: SpendRequest = {
+    escrow: p.escrow,
+    params: p.params,
+    utxo: ESCROW_UTXO,
+    outputs: [
+      { address: p.contractorAddress, amountSompi: 100_000_000n },
+      { address: p.clientAddress, amountSompi: ESCROW_UTXO.amountSompi - 100_000_000n - 1_000_000n },
+    ],
+  };
+  const fee = estimateSpendFee(k, probe, "release");
+  probe.outputs[1].amountSompi = ESCROW_UTXO.amountSompi - 100_000_000n - fee;
+  const { tx } = buildReleaseTransaction(k, probe);
+  const req = { cosignWith: "contractor" as const, contractorAddress: p.contractorAddress, clientAddress: p.clientAddress, ...attested(p) };
+  assert.throws(
+    () => verifierCosign(k, tx, p.params, p.verifier, req, TRUST),
+    /contractor outputs total 100000000 sompi, below the agreed payout/,
+  );
+  // The honest release of the same escrow is co-signed.
+  const honest = buildReleaseTransaction(k, releaseRequest(p, k)).tx;
+  assert.match(verifierCosign(k, honest, p.params, p.verifier, req, TRUST), /^[0-9a-f]{128}01$/);
+});
+
+test("regression: client + verifier co-signs only the exact split and spec its dispute resolution commits to", { skip }, () => {
+  const k = sdk();
+  const p = parties(k);
+  const { tx, feeSompi } = buildDisputeSettlement(k, {
+    escrow: p.escrow,
+    params: p.params,
+    utxo: ESCROW_UTXO,
+    contractorAddress: p.contractorAddress,
+    clientAddress: p.clientAddress,
+    toContractorSompi: 4_000_000_000n,
+  });
+  const record = (over: Partial<DisputeResolution> = {}): DisputeResolution => ({
+    schema: DISPUTE_RESOLUTION_SCHEMA,
+    reference: "DR-sdk",
+    specSha256: SPEC,
+    network: NET,
+    clientAddress: p.clientAddress,
+    contractorAddress: p.contractorAddress,
+    toClientSompi: (ESCROW_UTXO.amountSompi - 4_000_000_000n - feeSompi).toString(),
+    toContractorSompi: "4000000000",
+    ...over,
+  });
+  const { escrowKeyAttestation } = attested(p);
+  const req = (r: DisputeResolution) => ({
+    cosignWith: "client" as const,
+    contractorAddress: p.contractorAddress,
+    clientAddress: p.clientAddress,
+    escrowKeyAttestation,
+    disputeResolution: r,
+    disputeResolutionId: disputeResolutionId(r),
+  });
+  assert.match(verifierCosign(k, tx, p.params, p.verifier, req(record()), TRUST), /^[0-9a-f]{128}01$/);
+  // The parties agreed 50/50, but the transaction pays 40/60.
+  const agreed = record({
+    toContractorSompi: "5000000000",
+    toClientSompi: (ESCROW_UTXO.amountSompi - 5_000_000_000n - feeSompi).toString(),
+  });
+  assert.throws(() => verifierCosign(k, tx, p.params, p.verifier, req(agreed), TRUST), /the dispute resolution says exactly 5000000000/);
+  // A resolution for another spec.
+  assert.throws(
+    () => verifierCosign(k, tx, p.params, p.verifier, req(record({ specSha256: "0".repeat(64) })), TRUST),
+    /different spec than the escrow is bound to/,
+  );
+  // A bare id, as before, is no longer enough.
+  assert.throws(
+    () => verifierCosign(k, tx, p.params, p.verifier, { ...req(record()), disputeResolution: undefined }, TRUST),
+    /record is missing/,
+  );
+});
+
+// The SDK with calculateTransactionFee replaced, to drive the fee loops.
+function withFee(k: KaspaSdk, fee: (real: bigint | undefined, call: number) => bigint | undefined): KaspaSdk {
+  let calls = 0;
+  const wrapped = Object.create(k) as KaspaSdk;
+  Object.defineProperty(wrapped, "calculateTransactionFee", {
+    value: (net: string, tx: Parameters<KaspaSdk["calculateTransactionFee"]>[1]) => fee(k.calculateTransactionFee(net, tx), calls++),
+  });
+  return wrapped;
+}
+
+test("regression: a fee that never settles is refused, never under-paid (funding, settlement, release)", { skip }, () => {
+  const k = sdk();
+  const p = parties(k);
+  // Every fee query asks for more than the last: the 3-round loop must throw, not return an under-funded tx.
+  const rising = withFee(k, (real, call) => (real ?? 0n) + BigInt(call + 1) * 100_000n);
+  assert.throws(
+    () =>
+      buildFundingTransaction(rising, {
+        escrow: p.escrow,
+        params: p.params,
+        amountSompi: 1_000_000_000n,
+        utxos: clientUtxos(p.clientAddress),
+        changeAddress: p.clientAddress,
+      }),
+    /could not settle the funding fee/,
+  );
+  assert.throws(
+    () =>
+      buildDisputeSettlement(rising, {
+        escrow: p.escrow,
+        params: p.params,
+        utxo: ESCROW_UTXO,
+        contractorAddress: p.contractorAddress,
+        clientAddress: p.clientAddress,
+        toContractorSompi: 4_000_000_000n,
+      }),
+    /could not settle the dispute settlement fee|fee too low/,
+  );
+  // When the fee settles, what is paid always covers what the SDK requires for that exact transaction.
+  const once = withFee(k, (real, call) => (real ?? 0n) + (call === 1 ? 50_000n : 0n));
+  const funded = buildFundingTransaction(once, {
+    escrow: p.escrow,
+    params: p.params,
+    amountSompi: 1_000_000_000n,
+    utxos: clientUtxos(p.clientAddress),
+    changeAddress: p.clientAddress,
+  });
+  for (const input of funded.tx.inputs) input.signatureScript = "41" + "00".repeat(64) + "01";
+  const need = k.calculateTransactionFee("testnet-10", funded.tx);
+  assert.ok(need !== undefined && funded.feeSompi >= need, `paid ${funded.feeSompi}, SDK needs ${need}`);
+  // A release whose outputs leave less than the required fee is refused.
+  const req = releaseRequest(p, k);
+  assert.throws(
+    () => buildReleaseTransaction(k, { ...req, outputs: [{ ...req.outputs[0], amountSompi: req.outputs[0].amountSompi + 1n }] }),
+    /fee too low: .* lower an output by 1/,
+  );
+});
+
+test("regression: sub-dust change and dispute remainders are refused, never built or folded into the fee", { skip }, () => {
+  const k = sdk();
+  const p = parties(k);
+  const utxos = clientUtxos(p.clientAddress);
+  const total = utxos.reduce((a, u) => a + u.amountSompi, 0n);
+  const probe = buildFundingTransaction(k, {
+    escrow: p.escrow,
+    params: p.params,
+    amountSompi: 1_000_000_000n,
+    utxos,
+    changeAddress: p.clientAddress,
+  });
+  for (const leftover of [1n, 500n, 600n]) {
+    assert.throws(
+      () =>
+        buildFundingTransaction(k, {
+          escrow: p.escrow,
+          params: p.params,
+          amountSompi: total - probe.feeSompi - leftover,
+          utxos,
+          changeAddress: p.clientAddress,
+        }),
+      /change of \d+ sompi is too small to carry under Kaspa's storage-mass limit/,
+      `leftover ${leftover}`,
+    );
+  }
+  const base = {
+    escrow: p.escrow,
+    params: p.params,
+    utxo: ESCROW_UTXO,
+    contractorAddress: p.contractorAddress,
+    clientAddress: p.clientAddress,
+  };
+  const releaseFee = estimateSpendFee(k, releaseRequest(p, k), "release");
+  for (const leftover of [1n, 500n]) {
+    assert.throws(
+      () => buildDisputeSettlement(k, { ...base, toContractorSompi: ESCROW_UTXO.amountSompi - releaseFee - leftover }),
+      /the client's remainder of \d+ sompi is too small to carry/,
+      `leftover ${leftover}`,
+    );
+  }
+  assert.throws(
+    () => buildDisputeSettlement(k, { ...base, toContractorSompi: 1n }),
+    /the contractor's share of 1 sompi is too small to carry/,
   );
 });
 
