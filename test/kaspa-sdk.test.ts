@@ -28,7 +28,9 @@ import { encodeAddress, PREFIX, VERSION } from "../src/kaspa/address.ts";
 import { generateEscrowKey, loadEscrowKey } from "../src/kaspa/escrow-key.ts";
 import { generateVerifierKey } from "../src/proof.ts";
 import { blake2b } from "../src/kaspa/blake2b.ts";
-import { DISPUTE_RESOLUTION_SCHEMA, disputeResolutionId, type DisputeResolution } from "../src/kaspa/policy.ts";
+import { DISPUTE_RESOLUTION_SCHEMA, disputeResolutionId, disputeResolutionMessage, type DisputeResolution } from "../src/kaspa/policy.ts";
+import { verifyKaspaMessage } from "../src/kaspa/schnorr.ts";
+import { testParty } from "./helpers/schnorr-sign.ts";
 import { buildEscrow, buildRedeemScript, refundSignatureScript, releaseSignatureScript, type EscrowParams } from "../src/kaspa/escrow.ts";
 import { disassemble, hex, OP, ScriptBuilder } from "../src/kaspa/script.ts";
 import { loadKaspaSdk, SDK_PIN, sdkDir, sdkInstalled, verifySdkFiles, type KaspaSdk } from "../src/kaspa/sdk.ts";
@@ -619,6 +621,11 @@ test("regression: client + verifier co-signs only the exact split and spec its d
     ...over,
   });
   const { escrowKeyAttestation } = attested(p);
+  // Each party signs the record with its own wallet (the SDK's signMessage).
+  const sign = (r: DisputeResolution) => ({
+    client: k.signMessage({ message: disputeResolutionMessage(r), privateKey: p.client }),
+    contractor: k.signMessage({ message: disputeResolutionMessage(r), privateKey: p.contractor }),
+  });
   const req = (r: DisputeResolution) => ({
     cosignWith: "client" as const,
     contractorAddress: p.contractorAddress,
@@ -626,6 +633,7 @@ test("regression: client + verifier co-signs only the exact split and spec its d
     escrowKeyAttestation,
     disputeResolution: r,
     disputeResolutionId: disputeResolutionId(r),
+    disputeResolutionSignatures: sign(r),
   });
   assert.match(verifierCosign(k, tx, p.params, p.verifier, req(record()), TRUST), /^[0-9a-f]{128}01$/);
   // The parties agreed 50/50, but the transaction pays 40/60.
@@ -644,6 +652,81 @@ test("regression: client + verifier co-signs only the exact split and spec its d
     () => verifierCosign(k, tx, p.params, p.verifier, { ...req(record()), disputeResolution: undefined }, TRUST),
     /record is missing/,
   );
+});
+
+test("regression: client + verifier co-signs only with both parties' own SDK signatures on the dispute resolution", { skip }, () => {
+  const k = sdk();
+  const p = parties(k);
+  const { tx, feeSompi } = buildDisputeSettlement(k, {
+    escrow: p.escrow,
+    params: p.params,
+    utxo: ESCROW_UTXO,
+    contractorAddress: p.contractorAddress,
+    clientAddress: p.clientAddress,
+    toContractorSompi: 4_000_000_000n,
+  });
+  const record: DisputeResolution = {
+    schema: DISPUTE_RESOLUTION_SCHEMA,
+    reference: "DR-sdk-sig",
+    specSha256: SPEC,
+    network: NET,
+    clientAddress: p.clientAddress,
+    contractorAddress: p.contractorAddress,
+    toClientSompi: (ESCROW_UTXO.amountSompi - 4_000_000_000n - feeSompi).toString(),
+    toContractorSompi: "4000000000",
+  };
+  const message = disputeResolutionMessage(record);
+  const signBy = (key: typeof p.client) => k.signMessage({ message, privateKey: key });
+  const client = signBy(p.client);
+  const contractor = signBy(p.contractor);
+  const { escrowKeyAttestation } = attested(p);
+  const cosign = (disputeResolutionSignatures: { client?: string; contractor?: string }) =>
+    verifierCosign(
+      k,
+      tx,
+      p.params,
+      p.verifier,
+      {
+        cosignWith: "client",
+        contractorAddress: p.contractorAddress,
+        clientAddress: p.clientAddress,
+        escrowKeyAttestation,
+        disputeResolution: record,
+        disputeResolutionId: disputeResolutionId(record),
+        disputeResolutionSignatures,
+      },
+      TRUST,
+    );
+  assert.match(cosign({ client, contractor }), /^[0-9a-f]{128}01$/);
+  assert.throws(() => cosign({ client }), /not signed by the contractor/);
+  assert.throws(() => cosign({ contractor }), /not signed by the client/);
+  assert.throws(() => cosign({ client, contractor: "ab" }), /contractor's signature on the dispute resolution is malformed/);
+  assert.throws(() => cosign({ client: contractor, contractor: client }), /signatures swapped/);
+  // The verifier's own key (or anyone else's) cannot stand in for a party.
+  assert.throws(
+    () => cosign({ client, contractor: signBy(p.verifier) }),
+    /contractor's signature does not verify against the contractor address's key/,
+  );
+  // A signature over a transaction-style digest, not the personal message, is refused.
+  const raw = k.signMessage({ message: disputeResolutionId(record), privateKey: p.contractor });
+  assert.throws(() => cosign({ client, contractor: raw }), /contractor's signature does not verify/);
+});
+
+test("cross-check: src/kaspa/schnorr.ts agrees with the SDK's signMessage / verifyMessage both ways", { skip }, () => {
+  const k = sdk();
+  for (const [i, message] of ["", "hello", "stimuli.dispute-resolution/v1:" + "ab".repeat(32), "é".repeat(150)].entries()) {
+    const party = testParty(`sdk-cross-${i}`);
+    const key = new k.PrivateKey(party.secretHex);
+    assert.equal(key.toKeypair().xOnlyPublicKey, party.xOnlyPublicKey);
+    // SDK signs (with random aux) -> our verifier accepts, and rejects for another message or key.
+    const sdkSig = k.signMessage({ message, privateKey: key });
+    assert.equal(verifyKaspaMessage(message, sdkSig, party.xOnlyPublicKey), true);
+    assert.equal(verifyKaspaMessage(message + "x", sdkSig, party.xOnlyPublicKey), false);
+    assert.equal(verifyKaspaMessage(message, sdkSig, testParty("other").xOnlyPublicKey), false);
+    // The test signer (zero aux) is byte-identical to the SDK with noAuxRand, and the SDK verifies it.
+    assert.equal(party.signMessage(message), k.signMessage({ message, privateKey: key, noAuxRand: true }));
+    assert.equal(k.verifyMessage({ message, signature: party.signMessage(message), publicKey: party.xOnlyPublicKey }), true);
+  }
 });
 
 // The SDK with calculateTransactionFee replaced, to drive the fee loops.

@@ -17,8 +17,14 @@
 //      resolution is a record (DisputeResolution) that commits to the spec, the
 //      network, both addresses and the exact per-party amounts; its id is the
 //      SHA-256 of its canonical JSON, and the transaction's outputs must pay
-//      exactly those amounts. Otherwise the client waits for the timelocked
-//      refund, which needs no one else.
+//      exactly those amounts. The request must carry BOTH parties' signatures
+//      on it: each a Kaspa signMessage() signature over
+//      disputeResolutionMessage(record), verified against the x-only key of
+//      the record's client (resp. contractor) address (src/kaspa/schnorr.ts).
+//      Missing, malformed, swapped or wrong-key signatures are refused, so the
+//      client and the verifier cannot release under a "resolution" the
+//      contractor never agreed to. Otherwise the client waits for the
+//      timelocked refund, which needs no one else.
 //   3. Never pay the verifier, Stimuli Network, or any other operator address
 //      from escrow. Fees, if ever charged, are invoiced separately; taking
 //      them as an escrow output would make the operator a recipient of the
@@ -43,6 +49,7 @@ import { LOCK_TIME_THRESHOLD } from "./escrow.ts";
 import { verifyEscrowKeyAttestation, type EscrowKeyAttestation } from "../attestation.ts";
 import { canonicalJson } from "../canonical.ts";
 import { createHash } from "node:crypto";
+import { addressSchnorrKey, verifyKaspaMessage } from "./schnorr.ts";
 
 export const PLATFORM_FEE_FROM_ESCROW = false as const;
 
@@ -77,6 +84,26 @@ export function disputeResolutionId(record: DisputeResolution): string {
   return createHash("sha256").update(canonicalJson(record)).digest("hex");
 }
 
+/**
+ * The exact message each party signs (Kaspa signMessage) to agree to a dispute
+ * resolution: the schema name and the record's id. Naming the schema keeps a
+ * signature over this from being read as agreement to any other 64-hex value.
+ */
+export function disputeResolutionMessage(record: DisputeResolution): string {
+  return `${DISPUTE_RESOLUTION_SCHEMA}:${disputeResolutionId(record)}`;
+}
+
+/**
+ * Both parties' signatures on a dispute resolution: 64-byte BIP-340 Schnorr
+ * signatures (hex) as the Kaspa SDK's signMessage({ message:
+ * disputeResolutionMessage(record), privateKey }) returns them, by the key of
+ * the record's client and contractor address respectively.
+ */
+export interface DisputeResolutionSignatures {
+  client?: string;
+  contractor?: string;
+}
+
 export interface TxOutput {
   address: string;
   amountSompi: bigint;
@@ -98,10 +125,11 @@ export interface CosignRequest {
   // A checked proof (verifyProof): valid, its spec, the escrow key it names,
   // and the payout amount its signed payload states (payload.payout.amountSompi).
   proof?: { valid: boolean; specSha256: string; verifierEscrowKey?: string; payoutSompi?: bigint };
-  // Client + verifier: the dispute resolution record and its id
-  // (disputeResolutionId(record)); both are required.
+  // Client + verifier: the dispute resolution record, its id
+  // (disputeResolutionId(record)) and both parties' signatures on it; all are required.
   disputeResolutionId?: string;
   disputeResolution?: DisputeResolution;
+  disputeResolutionSignatures?: DisputeResolutionSignatures;
   // The escrow's refund time T (DAA score or Unix ms) and the chain's present
   // (Unix ms, and the DAA score for a DAA-score T). When given, a release at or
   // near T carries a warning: from T on, release and the client's refund are
@@ -226,6 +254,7 @@ function checkDisputeResolution(req: CosignRequest, contractor: string, client: 
     reasons.push(`dispute resolution ${label} must be a non-negative integer string of sompi`);
     return undefined;
   };
+  checkPartySignatures(r, req.disputeResolutionSignatures, reasons);
   const toClient = amount(r.toClientSompi, "toClientSompi");
   const toContractor = amount(r.toContractorSompi, "toContractorSompi");
   if (toClient === undefined || toContractor === undefined) return;
@@ -235,6 +264,43 @@ function checkDisputeResolution(req: CosignRequest, contractor: string, client: 
   if (paidClient !== toClient) reasons.push(`outputs pay the client ${paidClient} sompi; the dispute resolution says exactly ${toClient}`);
   if (paidContractor !== toContractor)
     reasons.push(`outputs pay the contractor ${paidContractor} sompi; the dispute resolution says exactly ${toContractor}`);
+}
+
+// Invariant 2, signed: each party's own signature on the record, by the key of
+// the address the record names for it.
+function checkPartySignatures(r: DisputeResolution, sigs: DisputeResolutionSignatures | undefined, reasons: string[]): void {
+  const message = disputeResolutionMessage(r);
+  const keys: Partial<Record<"client" | "contractor", string>> = {};
+  for (const party of ["client", "contractor"] as const) {
+    const address = party === "client" ? r.clientAddress : r.contractorAddress;
+    try {
+      keys[party] = addressSchnorrKey(address);
+    } catch (e) {
+      reasons.push(`dispute resolution ${party} address cannot be checked for the ${party}'s signature (${(e as Error).message})`);
+    }
+  }
+  for (const party of ["client", "contractor"] as const) {
+    const other = party === "client" ? "contractor" : "client";
+    const sig: unknown = sigs?.[party];
+    const key = keys[party];
+    if (sig === undefined || sig === null || sig === "") {
+      reasons.push(`dispute resolution is not signed by the ${party} (disputeResolutionSignatures.${party} is missing)`);
+      continue;
+    }
+    if (typeof sig !== "string" || !/^[0-9a-fA-F]{128}$/.test(sig)) {
+      reasons.push(`the ${party}'s signature on the dispute resolution is malformed (expected 64 bytes of hex)`);
+      continue;
+    }
+    if (key === undefined) continue;
+    if (verifyKaspaMessage(message, sig, key)) continue;
+    const otherKey = keys[other];
+    if (otherKey !== undefined && verifyKaspaMessage(message, sig, otherKey))
+      reasons.push(`the ${party}'s signature slot holds the ${other}'s signature (signatures swapped); the ${party} has not signed`);
+    else
+      reasons.push(
+        `the ${party}'s signature does not verify against the ${party} address's key for this dispute resolution (wrong key, other record, or invalid)`,
+      );
+  }
 }
 
 export function verifierCosignDecision(req: CosignRequest, policy: CosignPolicy = {}): CosignDecision {

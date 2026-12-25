@@ -27,6 +27,7 @@ facts that analysis depends on true:
 | Three distinct keys | `buildRedeemScript` |
 | Mainnet refused unless explicitly allowed **and** the legal-review gate is set (it is not; the CLI never opts in) | `LEGAL_GATES` in `src/compliance/gates.ts`, `buildEscrow`, `buildPayload`, `verifierCosignDecision` |
 | Verifier co-signs only a proof-backed release to the contractor, or a release under a signed dispute resolution | `verifierCosignDecision`, `src/kaspa/policy.ts` |
+| A dispute release carries valid signatures by both the client's and the contractor's address keys on the exact record | `checkPartySignatures` in `src/kaspa/policy.ts`, `src/kaspa/schnorr.ts` |
 | Escrow never pays the verifier or Stimuli Network (no fee outputs), whatever the fee gate says | `verifierCosignDecision`, `PLATFORM_FEE_FROM_ESCROW = false` |
 | No fee code runs until an attorney signs off (gate is false) | `assertFeesAllowed`, `LEGAL_GATES.feesAttorneySignoff` |
 | Every co-signature is screened against OFAC's SDN address list, refused if the list is over 30 days old | `cosign-check`, `data/ofac-sdn-digital-currency-addresses.json` |
@@ -50,8 +51,18 @@ signs:
   `stimuli.dispute-resolution/v1` record committing to the spec hash, network,
   both addresses and the exact amount each party gets; the request's
   `disputeResolutionId` must be the SHA-256 of that record's canonical JSON, and
-  the transaction must pay exactly those amounts. Otherwise the client waits for
-  the timelocked refund, which needs no one else;
+  the transaction must pay exactly those amounts. The request must also carry
+  `disputeResolutionSignatures` with **both** parties' signatures on the record:
+  each is the Kaspa SDK's `signMessage` (BIP-340 Schnorr over the personal
+  message hash) of the message `stimuli.dispute-resolution/v1:<id>`
+  (`stimulian dispute-resolution --record r.json` prints it), made with the key
+  of the address the record names for that party. The verifier checks them
+  without holding any party key (`src/kaspa/schnorr.ts`, cross-checked against
+  the pinned SDK) and refuses a missing, malformed, invalid, swapped or
+  wrong-key signature, a signature over another record, and a party address
+  with no single Schnorr key (script-hash or ECDSA). So the client and the
+  verifier cannot release under a "resolution" the contractor never signed.
+  Otherwise the client waits for the timelocked refund, which needs no one else;
 - never pays an operator address, never runs on mainnet, and refuses any
   address on the OFAC SDN list (bundled) or an extra denylist.
 

@@ -1,6 +1,8 @@
-// Minimal BLAKE2b (RFC 7693), unkeyed, variable digest length.
-// Kaspa hashes P2SH redeem scripts with plain BLAKE2b-256, which Node's crypto
-// module does not expose (it only ships blake2b512).
+// Minimal BLAKE2b (RFC 7693), optionally keyed, variable digest length.
+// Kaspa hashes P2SH redeem scripts with plain BLAKE2b-256, and personal
+// messages with BLAKE2b-256 keyed by "PersonalMessageSigningHash"
+// (src/kaspa/schnorr.ts); Node's crypto module exposes neither (it only ships
+// unkeyed blake2b512).
 const IV = [
   0x6a09e667f3bcc908n,
   0xbb67ae8584caa73bn,
@@ -58,20 +60,28 @@ function compress(h: bigint[], block: Uint8Array, t: bigint, last: boolean): voi
   for (let i = 0; i < 8; i++) h[i] ^= v[i] ^ v[i + 8];
 }
 
-export function blake2b(data: Uint8Array, outLen = 32): Uint8Array {
+export function blake2b(data: Uint8Array, outLen = 32, key: Uint8Array = new Uint8Array(0)): Uint8Array {
   if (outLen < 1 || outLen > 64) throw new Error("blake2b: outLen must be 1..64");
+  if (key.length > 64) throw new Error("blake2b: key must be at most 64 bytes");
   const h = [...IV];
-  h[0] ^= 0x01010000n ^ BigInt(outLen);
+  h[0] ^= 0x01010000n ^ (BigInt(key.length) << 8n) ^ BigInt(outLen);
+  // A key is padded to one full block and hashed ahead of the data (RFC 7693 3.3).
+  let input = data;
+  if (key.length > 0) {
+    input = new Uint8Array(128 + data.length);
+    input.set(key);
+    input.set(data, 128);
+  }
   let t = 0n;
   let off = 0;
-  while (data.length - off > 128) {
+  while (input.length - off > 128) {
     t += 128n;
-    compress(h, data.subarray(off, off + 128), t, false);
+    compress(h, input.subarray(off, off + 128), t, false);
     off += 128;
   }
   const last = new Uint8Array(128);
-  last.set(data.subarray(off));
-  t += BigInt(data.length - off);
+  last.set(input.subarray(off));
+  t += BigInt(input.length - off);
   compress(h, last, t, true);
   const out = new Uint8Array(64);
   const dv = new DataView(out.buffer);

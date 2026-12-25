@@ -5,6 +5,7 @@ import {
   DEFAULT_MAX_RELEASE_FEE_SOMPI,
   DISPUTE_RESOLUTION_SCHEMA,
   disputeResolutionId,
+  disputeResolutionMessage,
   PLATFORM_FEE_FROM_ESCROW,
   verifierCosignDecision,
   type CosignPolicy,
@@ -15,10 +16,15 @@ import { generateEscrowKey } from "../src/kaspa/escrow-key.ts";
 import { attestEscrowKey } from "../src/attestation.ts";
 import { generateVerifierKey } from "../src/proof.ts";
 import { parseDenylist, screenAddresses } from "../src/compliance/screening.ts";
+import { testParty } from "./helpers/schnorr-sign.ts";
 
 const addr = (n: number, prefix = "kaspatest") => encodeAddress(prefix, VERSION.PubKey, new Uint8Array(32).fill(n));
-const CONTRACTOR = addr(1);
-const CLIENT = addr(2);
+// The client and contractor hold real secp256k1 keys: a dispute release must
+// carry both parties' signatures, checked against their addresses' keys.
+const CONTRACTOR_KEY = testParty("policy-contractor");
+const CLIENT_KEY = testParty("policy-client");
+const CONTRACTOR = CONTRACTOR_KEY.address();
+const CLIENT = CLIENT_KEY.address();
 const STIMULI = addr(3);
 const STRANGER = addr(4);
 const SPEC = "ab".repeat(32);
@@ -54,12 +60,18 @@ const resolution = (toClient: bigint, toContractor: bigint, over: Partial<Disput
   toContractorSompi: toContractor.toString(),
   ...over,
 });
+// Both parties' signatures on a record, as their wallets' signMessage() makes them.
+const signedBy = (record: DisputeResolution) => ({
+  client: CLIENT_KEY.signMessage(disputeResolutionMessage(record)),
+  contractor: CONTRACTOR_KEY.signMessage(disputeResolutionMessage(record)),
+});
 const disputeRelease = (record: DisputeResolution, outputs: CosignRequest["outputs"], over: Partial<CosignRequest> = {}) =>
   release({
     cosignWith: "client",
     proof: undefined,
     disputeResolution: record,
     disputeResolutionId: disputeResolutionId(record),
+    disputeResolutionSignatures: signedBy(record),
     outputs,
     ...over,
   });
@@ -204,6 +216,114 @@ test("regression: a dispute release must pay exactly the split its resolution co
   const schema = { ...record, schema: "something/v0" } as unknown as DisputeResolution;
   assert.match(decide(disputeRelease(schema, exact)).reasons.join(), /must be a stimuli.dispute-resolution\/v1 record/);
   assert.match(decide(disputeRelease(record, exact, { clientAddress: undefined })).reasons.join(), /needs the agreed client address/);
+});
+
+test("regression: a dispute release needs valid signatures from BOTH client and contractor on the record", () => {
+  const record = resolution(60_000_000n, 40_000_000n);
+  const exact = [
+    { address: CLIENT, amountSompi: 60_000_000n },
+    { address: CONTRACTOR, amountSompi: 40_000_000n },
+  ];
+  const sigs = signedBy(record);
+  const withSigs = (s: CosignRequest["disputeResolutionSignatures"]) =>
+    decide(disputeRelease(record, exact, { disputeResolutionSignatures: s }));
+  const refused = (s: CosignRequest["disputeResolutionSignatures"], re: RegExp) => {
+    const d = withSigs(s);
+    assert.equal(d.allow, false);
+    assert.match(d.reasons.join("; "), re);
+    return d;
+  };
+
+  // Valid: both parties signed this exact record with the keys of the addresses it names.
+  assert.deepEqual(withSigs(sigs), { allow: true, reasons: [] });
+  // Upper-case hex is the same signature.
+  assert.equal(withSigs({ client: sigs.client.toUpperCase(), contractor: sigs.contractor.toUpperCase() }).allow, true);
+
+  // Missing: no signatures, or only one party's.
+  refused(undefined, /not signed by the client.*not signed by the contractor/);
+  refused({}, /not signed by the client.*not signed by the contractor/);
+  const clientOnly = refused({ client: sigs.client }, /not signed by the contractor/);
+  assert.doesNotMatch(clientOnly.reasons.join(), /not signed by the client/);
+  refused({ contractor: sigs.contractor, client: "" }, /not signed by the client/);
+
+  // Malformed: wrong length, not hex, not a string.
+  refused({ ...sigs, client: sigs.client.slice(0, 126) }, /client's signature on the dispute resolution is malformed/);
+  refused({ ...sigs, contractor: "zz".repeat(64) }, /contractor's signature on the dispute resolution is malformed/);
+  refused({ ...sigs, contractor: 42 as unknown as string }, /contractor's signature on the dispute resolution is malformed/);
+
+  // Invalid: one bit flipped in r, in s; s out of range; all zeros.
+  const flip = (h: string, i: number) => h.slice(0, i) + (parseInt(h[i], 16) ^ 1).toString(16) + h.slice(i + 1);
+  refused({ ...sigs, client: flip(sigs.client, 10) }, /client's signature does not verify/);
+  refused({ ...sigs, contractor: flip(sigs.contractor, 100) }, /contractor's signature does not verify/);
+  refused({ ...sigs, client: sigs.client.slice(0, 64) + "f".repeat(64) }, /client's signature does not verify/);
+  refused({ ...sigs, client: "0".repeat(128) }, /client's signature does not verify/);
+
+  // Swapped: each party's signature in the other's slot.
+  const swapped = refused({ client: sigs.contractor, contractor: sigs.client }, /client's signature slot holds the contractor's signature/);
+  assert.match(swapped.reasons.join(), /contractor's signature slot holds the client's signature/);
+  // One party signing both slots (the client "signing for" the contractor).
+  refused({ client: sigs.client, contractor: sigs.client }, /contractor's signature slot holds the client's signature/);
+
+  // Wrong key: a stranger (or the verifier, or Stimuli) signs in a party's place.
+  const stranger = testParty("policy-stranger");
+  const strangerSig = stranger.signMessage(disputeResolutionMessage(record));
+  refused({ ...sigs, contractor: strangerSig }, /contractor's signature does not verify against the contractor address's key/);
+  refused({ ...sigs, client: strangerSig }, /client's signature does not verify against the client address's key/);
+
+  // Right keys, wrong thing signed: a signature on another record (a 50/50 the
+  // contractor agreed to), on the bare id without the schema name, or on the record JSON.
+  const other = resolution(50_000_000n, 50_000_000n);
+  refused({ ...sigs, contractor: CONTRACTOR_KEY.signMessage(disputeResolutionMessage(other)) }, /contractor's signature does not verify/);
+  refused({ ...sigs, contractor: CONTRACTOR_KEY.signMessage(disputeResolutionId(record)) }, /contractor's signature does not verify/);
+  refused({ ...sigs, client: CLIENT_KEY.signMessage(JSON.stringify(record)) }, /client's signature does not verify/);
+
+  // Signatures on the original record do not carry over to an edited one.
+  const edited = { ...record, toClientSompi: "99000000", toContractorSompi: "1000000" };
+  const e = decide(
+    disputeRelease(
+      edited,
+      [
+        { address: CLIENT, amountSompi: 99_000_000n },
+        { address: CONTRACTOR, amountSompi: 1_000_000n },
+      ],
+      { disputeResolutionSignatures: sigs },
+    ),
+  );
+  assert.equal(e.allow, false);
+  assert.match(e.reasons.join(), /client's signature does not verify.*contractor's signature does not verify/);
+
+  // A party address with no single Schnorr key (script hash, ECDSA) cannot be checked, so it is refused.
+  const p2sh = encodeAddress("kaspatest", VERSION.ScriptHash, new Uint8Array(32).fill(9));
+  const p2shRecord = resolution(60_000_000n, 40_000_000n, { contractorAddress: p2sh });
+  const p2shDecision = decide(
+    disputeRelease(
+      p2shRecord,
+      [
+        { address: CLIENT, amountSompi: 60_000_000n },
+        { address: p2sh, amountSompi: 40_000_000n },
+      ],
+      { contractorAddress: p2sh, disputeResolutionSignatures: signedBy(p2shRecord) },
+    ),
+  );
+  assert.equal(p2shDecision.allow, false);
+  assert.match(
+    p2shDecision.reasons.join(),
+    /contractor address cannot be checked for the contractor's signature \(it is a script-hash address/,
+  );
+  const ecdsa = encodeAddress("kaspatest", VERSION.PubKeyECDSA, new Uint8Array(33).fill(2));
+  const ecdsaRecord = resolution(60_000_000n, 40_000_000n, { clientAddress: ecdsa });
+  const ecdsaDecision = decide(
+    disputeRelease(
+      ecdsaRecord,
+      [
+        { address: ecdsa, amountSompi: 60_000_000n },
+        { address: CONTRACTOR, amountSompi: 40_000_000n },
+      ],
+      { clientAddress: ecdsa, disputeResolutionSignatures: signedBy(ecdsaRecord) },
+    ),
+  );
+  assert.equal(ecdsaDecision.allow, false);
+  assert.match(ecdsaDecision.reasons.join(), /client address cannot be checked for the client's signature \(it is not a Schnorr/);
 });
 
 test("regression: a contractor release cannot pay the contractor 1 sompi and return the rest to the client", () => {

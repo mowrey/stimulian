@@ -213,7 +213,12 @@ any mainnet use"):
   enforce payout address and amount. Until then payout correctness rests on the
   verifier policy (`src/kaspa/policy.ts`).
 - **Client + verifier release under a written dispute resolution** (policy path
-  2): built and tested offline, not run live.
+  2): built and tested offline, not run live. The verifier requires both
+  parties' `signMessage` signatures on the record (`stimulian
+  dispute-resolution --record r.json` prints the message to sign; see
+  [compliance.md](compliance.md)); `scripts/testnet-escrow.ts` has no command for
+  this path yet, so a live run would sign the record with the throwaway client
+  and contractor keys and pass both signatures in `disputeResolutionSignatures`.
 - **Script-level CLTV rejection on its own** (transaction lock time below the
   escrow's): not sent to a node, see the note under Status.
 - **Legal review** of the escrow flow with counsel ([compliance.md](compliance.md)).
