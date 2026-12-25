@@ -6,7 +6,13 @@ import { buildPayload, generateVerifierKey, proofPublicKey, signProof, verifyPro
 import { attestEscrowKey, isNetwork, verifyEscrowKeyAttestation, type EscrowKeyAttestation } from "./attestation.ts";
 import { generateEscrowKey, isXOnlyPublicKey } from "./kaspa/escrow-key.ts";
 import { buildEscrow, checkRefundLockTime, parseLockTime } from "./kaspa/escrow.ts";
-import { verifierCosignDecision, type CosignRequest } from "./kaspa/policy.ts";
+import {
+  disputeResolutionId,
+  disputeResolutionMessage,
+  verifierCosignDecision,
+  type CosignRequest,
+  type DisputeResolution,
+} from "./kaspa/policy.ts";
 import { loadBundledSdnList, loadDenylist, MAX_LIST_AGE_DAYS, WARN_LIST_AGE_DAYS } from "./compliance/screening.ts";
 import { cascadeReport, simulateCascade } from "./model/cascade.ts";
 import { estimateGainPerAlpha, simulateGateSweep, simulateRefinement } from "./model/convergence.ts";
@@ -33,11 +39,17 @@ const USAGE = `stimulian — Stimuli Network milestone verifier
                 (verifier policy check before co-signing a release; exit 0 = allowed.
                  A contractor release needs proof.payoutSompi (the proof's payout.amountSompi); its contractor
                  outputs must total at least that minus 0.1 KAS. A client release needs disputeResolution (a
-                 stimuli.dispute-resolution/v1 record) and disputeResolutionId = its SHA-256; outputs must match it exactly.
+                 stimuli.dispute-resolution/v1 record), disputeResolutionId = its SHA-256, and
+                 disputeResolutionSignatures {client, contractor}: each party's Kaspa signMessage signature (hex) over
+                 the record's message (see dispute-resolution), by the key of the address the record names for it;
+                 outputs must match the record exactly.
                  The request's verifierEscrowKey must be attested (escrowKeyAttestation) by a --trusted-key.
                  Always screens against the bundled OFAC SDN address list, data/; --denylist adds more.
                  [--refund-after <DAA score | ISO date> [--current-daa <score>]] warns when a release is at or near the refund time.
                  Refuses when that list is over ${MAX_LIST_AGE_DAYS} days old: run scripts/update-ofac-sdn.ts)
+  dispute-resolution --record <resolution.json>
+                (prints a stimuli.dispute-resolution/v1 record's id and the exact message the client and the
+                 contractor each sign with their own Kaspa wallet's signMessage for a client + verifier release)
   sdn-status    (date and size of the bundled OFAC SDN address list)
   cascade       --n <fan-out> --delta <fidelity> [--hops 12] [--runs <monte carlo runs>] [--seed 1]
   gate          --nodes <N> [--alpha 2] [--replications 3000] [--seed 1]      (theta sweep of one convergence step)
@@ -67,6 +79,7 @@ const { positionals, values } = parseArgs({
     "refund-after": { type: "string" },
     "current-daa": { type: "string" },
     request: { type: "string" },
+    record: { type: "string" },
     denylist: { type: "string" },
     operator: { type: "string", multiple: true },
     "allow-exec": { type: "boolean", default: false },
@@ -274,6 +287,14 @@ async function main(): Promise<number> {
     for (const w of decision.warnings ?? []) console.error(`warning: ${w}`);
     console.log(JSON.stringify(decision, null, 2));
     return decision.allow ? 0 : 1;
+  }
+
+  if (cmd === "dispute-resolution") {
+    const record = JSON.parse(readFileSync(need("record", values.record), "utf8")) as DisputeResolution;
+    if (record === null || typeof record !== "object" || Array.isArray(record))
+      throw new Error("the dispute resolution record must be a JSON object");
+    console.log(JSON.stringify({ disputeResolutionId: disputeResolutionId(record), message: disputeResolutionMessage(record) }, null, 2));
+    return 0;
   }
 
   if (cmd === "sdn-status") {

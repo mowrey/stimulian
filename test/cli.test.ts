@@ -17,6 +17,8 @@ import { encodeAddress, VERSION } from "../src/kaspa/address.ts";
 import { generateEscrowKey, loadEscrowKey } from "../src/kaspa/escrow-key.ts";
 import { generateVerifierKey } from "../src/proof.ts";
 import { loadSpec, specHash } from "../src/spec.ts";
+import { DISPUTE_RESOLUTION_SCHEMA, disputeResolutionId, disputeResolutionMessage, type DisputeResolution } from "../src/kaspa/policy.ts";
+import { testParty } from "./helpers/schnorr-sign.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const SHA = "b".repeat(40);
@@ -737,6 +739,64 @@ describe("cosign-check", () => {
     );
     assert.equal(proofOther.code, 1);
     assert.match(proofOther.stdout, /proof authorises a different escrow key/);
+  });
+
+  test("a client + verifier release needs both parties' signatures on the dispute resolution", async () => {
+    const client = testParty("cli-client");
+    const contractor = testParty("cli-contractor");
+    const record: DisputeResolution = {
+      schema: DISPUTE_RESOLUTION_SCHEMA,
+      reference: "DR-cli",
+      specSha256: SPEC_HASH,
+      network: "kaspa-testnet-10",
+      clientAddress: client.address(),
+      contractorAddress: contractor.address(),
+      toClientSompi: "60000000",
+      toContractorSompi: "40000000",
+    };
+    // dispute-resolution prints the id and the exact message each party signs.
+    const shown = await cli(["dispute-resolution", "--record", writeJson(record)]);
+    assert.equal(shown.code, 0, shown.stderr);
+    const { disputeResolutionId: id, message } = JSON.parse(shown.stdout);
+    assert.equal(id, disputeResolutionId(record));
+    assert.equal(message, disputeResolutionMessage(record));
+    assert.equal(message, `stimuli.dispute-resolution/v1:${id}`);
+    const noRecord = await cli(["dispute-resolution"]);
+    assert.equal(noRecord.code, 2);
+    assert.match(noRecord.stderr, /--record is required/);
+    const notObject = await cli(["dispute-resolution", "--record", writeJson([1])]);
+    assert.equal(notObject.code, 2);
+    assert.match(notObject.stderr, /must be a JSON object/);
+
+    const dispute = (disputeResolutionSignatures?: Record<string, string>) =>
+      request({
+        cosignWith: "client",
+        proof: undefined,
+        clientAddress: client.address(),
+        contractorAddress: contractor.address(),
+        outputs: [
+          { address: client.address(), amountSompi: "60000000" },
+          { address: contractor.address(), amountSompi: "40000000" },
+        ],
+        disputeResolution: record,
+        disputeResolutionId: id,
+        disputeResolutionSignatures,
+      });
+    const signatures = { client: client.signMessage(message), contractor: contractor.signMessage(message) };
+    const ok = await cli(["cosign-check", "--request", dispute(signatures), ...TRUSTED], { nowMs: fresh });
+    assert.equal(ok.code, 0, ok.stdout + ok.stderr);
+    assert.deepEqual(JSON.parse(ok.stdout), { allow: true, reasons: [] });
+
+    const unsigned = await cli(["cosign-check", "--request", dispute(), ...TRUSTED], { nowMs: fresh });
+    assert.equal(unsigned.code, 1);
+    assert.match(unsigned.stdout, /not signed by the client/);
+    assert.match(unsigned.stdout, /not signed by the contractor/);
+    const forged = await cli(
+      ["cosign-check", "--request", dispute({ ...signatures, contractor: client.signMessage(message) }), ...TRUSTED],
+      { nowMs: fresh },
+    );
+    assert.equal(forged.code, 1);
+    assert.match(forged.stdout, /contractor's signature slot holds the client's signature/);
   });
 
   test("exits 2 on a malformed request", async () => {

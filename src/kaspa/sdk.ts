@@ -163,6 +163,10 @@ export interface KaspaSdk {
   signTransaction(tx: SdkTransaction, signers: SdkPrivateKey[], verifySig: boolean): SdkTransaction;
   calculateTransactionFee(network: string, tx: SdkTransaction, minimumSignatures?: number | null): bigint | undefined;
   calculateTransactionMass(network: string, tx: SdkTransaction, minimumSignatures?: number | null): bigint;
+  // Kaspa personal-message signing (a party's wallet signs a dispute resolution
+  // with it; the verifier checks it with src/kaspa/schnorr.ts).
+  signMessage(value: { message: string; privateKey: SdkPrivateKey | Hex; noAuxRand?: boolean }): Hex;
+  verifyMessage(value: { message: string; signature: Hex; publicKey: Hex }): boolean;
 }
 
 const cache = new Map<string, KaspaSdk>();
